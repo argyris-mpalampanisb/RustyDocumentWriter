@@ -36,6 +36,23 @@ pub struct Settings {
     pub start_zoom: f32,
     pub show_ruler: bool,
     pub show_nav: bool,
+    /// Name and initials recorded on comments and tracked changes.
+    pub user_name: String,
+    pub user_initials: String,
+    /// Underline misspelled words as you type.
+    pub check_spelling: bool,
+    /// Also check simple grammar in the Editor pane.
+    pub check_grammar: bool,
+}
+
+/// The login name, as a default author name.
+pub fn system_user() -> String {
+    std::env::var("USER").or_else(|_| std::env::var("USERNAME")).ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "Author".into())
+}
+
+/// Initials of a name ("Ann Smith" → "AS").
+pub fn initials_of(name: &str) -> String {
+    name.split_whitespace().filter_map(|w| w.chars().next()).flat_map(|c| c.to_uppercase()).take(3).collect()
 }
 
 impl Default for Settings {
@@ -61,6 +78,10 @@ impl Default for Settings {
             start_zoom: 1.2,
             show_ruler: false,
             show_nav: false,
+            user_name: system_user(),
+            user_initials: initials_of(&system_user()),
+            check_spelling: true,
+            check_grammar: true,
         }
     }
 }
@@ -123,6 +144,10 @@ impl Settings {
             ("start_zoom", format!("{}", self.start_zoom)),
             ("show_ruler", b(self.show_ruler).into()),
             ("show_nav", b(self.show_nav).into()),
+            ("user_name", self.user_name.clone()),
+            ("user_initials", self.user_initials.clone()),
+            ("check_spelling", b(self.check_spelling).into()),
+            ("check_grammar", b(self.check_grammar).into()),
         ];
         let mut s = String::from("# RustyDocumentWriter settings (File > Options)\n");
         for (k, v) in lines {
@@ -159,6 +184,10 @@ impl Settings {
                 "start_zoom" => s.start_zoom = num.unwrap_or(1.2).clamp(0.1, 5.0),
                 "show_ruler" => s.show_ruler = flag,
                 "show_nav" => s.show_nav = flag,
+                "user_name" if !v.is_empty() => s.user_name = v.into(),
+                "user_initials" => s.user_initials = v.into(),
+                "check_spelling" => s.check_spelling = flag,
+                "check_grammar" => s.check_grammar = flag,
                 _ => {}
             }
         }

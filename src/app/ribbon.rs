@@ -134,8 +134,9 @@ fn popup(resp: &Response, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn menu_item(ui: &mut Ui, text: &str) -> bool {
-    ui.add(egui::Button::new(tr(text)).frame(false).min_size(vec2(ui.available_width(), 24.0))).clicked()
+pub(super) fn menu_item(ui: &mut Ui, text: &str) -> bool {
+    // As wide as the menu's content (the available width would stretch the popup).
+    ui.add(egui::Button::new(tr(text)).frame(false).min_size(vec2(ui.min_rect().width().max(150.0), 24.0))).clicked()
 }
 
 // ---------------------------------------------------------------------------
@@ -355,9 +356,9 @@ pub fn ribbon(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         Tab::Insert => insert(app, &mut child, cmds),
         Tab::Design => design(app, &mut child, cmds),
         Tab::Layout => layout_tab(app, &mut child, cmds),
-        Tab::References => references(&mut child, cmds),
+        Tab::References => references(app, &mut child, cmds),
         Tab::Mailings => mailings(&mut child, cmds),
-        Tab::Review => review(&mut child, cmds),
+        Tab::Review => review(app, &mut child, cmds),
         Tab::View => view(app, &mut child, cmds),
         Tab::Help => help(&mut child, cmds),
     }
@@ -393,7 +394,7 @@ pub fn status_h(app: &App) -> f32 {
 const THEME_COLORS: [[&str; 10]; 1] = [["FFFFFF", "000000", "E8E8E8", "0E2841", "156082", "E97132", "196B24", "0F9ED5", "A02B93", "4EA72E"]];
 const STD_COLORS: [&str; 10] = ["C00000", "FF0000", "FFC000", "FFFF00", "92D050", "00B050", "00B0F0", "0070C0", "002060", "7030A0"];
 
-fn color_grid(ui: &mut Ui, automatic: &str) -> Option<Option<String>> {
+pub(super) fn color_grid(ui: &mut Ui, automatic: &str) -> Option<Option<String>> {
     let mut out = None;
     if menu_item(ui, automatic) {
         out = Some(None);
@@ -609,7 +610,7 @@ fn text_effects_menu(ui: &mut Ui, tb: &super::Toolbar, cmds: &mut Vec<Cmd>) {
         ("w:caps", "All Caps    Ctrl+Shift+A", tb.caps),
         ("w:dstrike", "Double Strikethrough", tb.dstrike),
     ] {
-        if ui.add(egui::Button::selectable(on, format!("{}  {}", if on { "✔" } else { "   " }, tr(label))).frame(false).min_size(vec2(ui.available_width(), 24.0))).clicked() {
+        if ui.add(egui::Button::selectable(on, format!("{}  {}", if on { "✔" } else { "   " }, tr(label))).frame(false).min_size(vec2(ui.min_rect().width().max(150.0), 24.0))).clicked() {
             cmds.push(Cmd::Effect(name));
         }
     }
@@ -720,8 +721,15 @@ fn home(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             if icon_btn(ui, Icon::Copy, "Copy (Ctrl+C)", false, false).clicked() {
                 cmds.push(Cmd::Copy);
             }
-            if icon_btn(ui, Icon::FormatPainter, "Format Painter", false, false).clicked() {
-                cmds.push(Cmd::Unsupported("Format Painter"));
+            let r = icon_btn(ui, Icon::FormatPainter, "Format Painter (double-click to keep it on)", app.painter.is_some(), false);
+            if r.double_clicked() {
+                if app.painter.is_none() {
+                    cmds.push(Cmd::FormatPainter(true));
+                } else if let Some(p) = app.painter.as_mut() {
+                    p.2 = true;
+                }
+            } else if r.clicked() {
+                cmds.push(Cmd::FormatPainter(false));
             }
         });
     });
@@ -852,7 +860,7 @@ fn home(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                 }
                 ui.add_space(4.0);
                 if icon_btn(ui, Icon::Sort, "Sort", false, false).clicked() {
-                    cmds.push(Cmd::Unsupported("Sort"));
+                    cmds.push(Cmd::SortDialog);
                 }
                 if icon_btn(ui, Icon::Pilcrow, "Show/Hide ¶ (Ctrl+*)", app.show_marks, false).clicked() {
                     cmds.push(Cmd::ShowMarks);
@@ -995,7 +1003,8 @@ fn home(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
 
 fn insert(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     group(ui, "Pages", |ui| {
-        if big(ui, Icon::CoverPage, "Cover\nPage", true, false).clicked() {}
+        let r = big(ui, Icon::CoverPage, "Cover\nPage", true, true);
+        super::design_ui::cover_menu(app, &r, cmds);
         if big(ui, Icon::BlankPage, "Blank\nPage", false, true).clicked() {
             cmds.push(Cmd::BlankPage);
         }
@@ -1052,51 +1061,67 @@ fn insert(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         }
         // Stays open while picking a colour; choosing a shape closes it.
         Popup::from_toggle_button_response(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| shapes_menu(ui, app, cmds));
-        for (ic, l) in [(Icon::Icons3D, "Icons"), (Icon::SmartArt, "SmartArt"), (Icon::Chart, "Chart"), (Icon::Screenshot, "Screenshot")] {
-            if big(ui, ic, l, matches!(ic, Icon::Shapes | Icon::Screenshot), false).clicked() {}
+        let r = big(ui, Icon::Icons3D, "Icons", true, true);
+        super::objects_ui::icons_menu(app, &r, cmds);
+        if big(ui, Icon::SmartArt, "SmartArt", false, true).clicked() {
+            cmds.push(Cmd::SmartArt);
         }
+        let r = big(ui, Icon::Chart, "Chart", true, true);
+        super::objects_ui::chart_menu(&r, cmds);
+        let r = big(ui, Icon::Screenshot, "Screenshot", true, true);
+        super::objects_ui::screenshot_menu(&r, cmds);
     });
     group(ui, "Links", |ui| {
         column(ui, |ui| {
-            for (ic, l) in [(Icon::Link, "Link"), (Icon::Bookmark, "Bookmark"), (Icon::CrossRef, "Cross-reference")] {
-                if small(ui, ic, l, false, true).clicked() {
-                    cmds.push(Cmd::Unsupported(l_static(l)));
-                }
+            if small(ui, Icon::Link, "Link", false, true).clicked() {
+                cmds.push(Cmd::Link);
+            }
+            if small(ui, Icon::Bookmark, "Bookmark", false, true).clicked() {
+                cmds.push(Cmd::Bookmark);
+            }
+            if small(ui, Icon::CrossRef, "Cross-reference", false, true).clicked() {
+                cmds.push(Cmd::CrossReference);
             }
         });
     });
     group(ui, "Comments", |ui| {
         if big(ui, Icon::Comment, "Comment", false, true).clicked() {
-            cmds.push(Cmd::Unsupported("Comments"));
+            cmds.push(Cmd::NewComment);
         }
     });
     group(ui, "Header & Footer", |ui| {
-        for (ic, l) in [(Icon::Header, "Header"), (Icon::Footer, "Footer")] {
-            if big(ui, ic, l, true, true).clicked() {
-                cmds.push(Cmd::Unsupported("Header & Footer gallery (double-click a header to edit it)"));
-            }
+        for (ic, l, footer) in [(Icon::Header, "Header", false), (Icon::Footer, "Footer", true)] {
+            let r = big(ui, ic, l, true, true);
+            super::objects_ui::header_menu(&r, footer, cmds);
         }
         let r = big(ui, Icon::PageNumber, "Page\nNumber", true, true);
         page_number_menu(app, &r, cmds);
     });
     group(ui, "Text", |ui| {
-        if big(ui, Icon::TextBox, "Text\nBox", true, false).clicked() {}
+        let r = big(ui, Icon::TextBox, "Text\nBox", true, true);
+        super::objects_ui::text_box_menu(&r, cmds);
         column(ui, |ui| {
-            small(ui, Icon::QuickParts, "Quick Parts", true, false);
+            let r = small(ui, Icon::QuickParts, "Quick Parts", true, true);
+            super::objects_ui::quick_parts_menu(app, &r, cmds);
             let r = small(ui, Icon::WordArt, "WordArt", true, true);
             super::wordart_ui::menu(app, ui, &r, cmds);
-            small(ui, Icon::DropCap, "Drop Cap", true, false);
+            let r = small(ui, Icon::DropCap, "Drop Cap", true, true);
+            super::design_ui::drop_cap_menu(app, &r, cmds);
         });
         column(ui, |ui| {
-            small(ui, Icon::Signature, "Signature Line", true, false);
+            if small(ui, Icon::Signature, "Signature Line", false, true).clicked() {
+                cmds.push(Cmd::SignatureLine);
+            }
             if small(ui, Icon::DateTime, "Date & Time", false, true).clicked() {
                 cmds.push(Cmd::InsertDateTime);
             }
-            small(ui, Icon::Object, "Object", true, false);
+            let r = small(ui, Icon::Object, "Object", true, true);
+            super::objects_ui::object_menu(&r, cmds);
         });
     });
     group(ui, "Symbols", |ui| {
-        if big(ui, Icon::Equation, "Equation", true, false).clicked() {}
+        let r = big(ui, Icon::Equation, "Equation", true, true);
+        super::objects_ui::equation_menu(&r, cmds);
         let r = big(ui, Icon::Symbol, "Symbol", true, true);
         popup(&r, |ui| {
             let syms = "€£¥©®™±≠≤≥÷×∞µαβγδπΩ∑√∫°§¶†‡•…–—«»“”‘’←→↑↓⇒✓✗☐☑★☆♥";
@@ -1115,18 +1140,10 @@ fn insert(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     });
 }
 
-fn l_static(s: &str) -> &'static str {
-    match s {
-        "Link" => "Link",
-        "Bookmark" => "Bookmark",
-        "Cross-reference" => "Cross-reference",
-        _ => "This feature",
-    }
-}
-
 fn design(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     group(ui, "Document Formatting", |ui| {
-        if big(ui, Icon::Themes, "Themes", true, false).clicked() {}
+        let r = big(ui, Icon::Themes, "Themes", true, true);
+        super::design_ui::themes_menu(app, &r, cmds);
         // Style set preview tiles.
         ui.vertical(|ui| {
             ui.add_space(6.0);
@@ -1151,26 +1168,34 @@ fn design(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         });
         column(ui, |ui| {
             ui.add_space(4.0);
-            big(ui, Icon::Colors, "Colors", true, false);
+            let r = big(ui, Icon::Colors, "Colors", true, true);
+            super::design_ui::colors_menu(app, &r, cmds);
         });
-        big(ui, Icon::Fonts, "Fonts", true, false);
+        let r = big(ui, Icon::Fonts, "Fonts", true, true);
+        super::design_ui::fonts_menu(app, &r, cmds);
         column(ui, |ui| {
-            small(ui, Icon::ParagraphSpacing, "Paragraph Spacing", true, false);
-            small(ui, Icon::Effects, "Effects", true, false);
-            small(ui, Icon::SetDefault, "Set as Default", false, false);
+            let r = small(ui, Icon::ParagraphSpacing, "Paragraph Spacing", true, true);
+            super::design_ui::spacing_menu(app, &r, cmds);
+            let r = small(ui, Icon::Effects, "Effects", true, true);
+            super::design_ui::effects_menu(app, &r, cmds);
+            if small(ui, Icon::SetDefault, "Set as Default", false, true).clicked() {
+                cmds.push(Cmd::SetAsDefault);
+            }
         });
     });
     group(ui, "Page Background", |ui| {
-        big(ui, Icon::Watermark, "Watermark", true, false);
+        let r = big(ui, Icon::Watermark, "Watermark", true, true);
+        super::design_ui::watermark_menu(app, &r, cmds);
         let r = big(ui, Icon::PageColor, "Page\nColor", true, true);
         popup(&r, |ui| {
             if let Some(c) = color_grid(ui, "No Color") {
                 cmds.push(Cmd::PageColor(c));
             }
         });
-        big(ui, Icon::PageBorders, "Page\nBorders", false, false);
+        if big(ui, Icon::PageBorders, "Page\nBorders", false, true).clicked() {
+            cmds.push(Cmd::PageBordersDialog);
+        }
     });
-    let _ = app;
 }
 
 fn inch_spinner(ui: &mut Ui, label: &str, icon: Icon, value_pt: f32, on_change: impl FnOnce(f32)) {
@@ -1253,8 +1278,10 @@ fn layout_tab(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                     cmds.push(Cmd::SectionBreak("continuous"));
                 }
             });
-            small(ui, Icon::LineNumbers, "Line Numbers", true, false);
-            small(ui, Icon::Hyphenation, "Hyphenation", true, false);
+            let r = small(ui, Icon::LineNumbers, "Line Numbers", true, true);
+            super::design_ui::line_numbers_menu(app, &r, cmds);
+            let r = small(ui, Icon::Hyphenation, "Hyphenation", true, true);
+            super::design_ui::hyphenation_menu(app, &r, cmds);
         });
     });
     group(ui, "Paragraph", |ui| {
@@ -1275,63 +1302,113 @@ fn layout_tab(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         });
     });
     group(ui, "Arrange", |ui| {
-        for (ic, l) in [(Icon::Position, "Position"), (Icon::WrapText, "Wrap\nText"), (Icon::BringForward, "Bring\nForward"), (Icon::SendBackward, "Send\nBackward")] {
-            big(ui, ic, l, true, false);
+        use super::objects_ui as o;
+        let r = big(ui, Icon::Position, "Position", true, true);
+        o::position_menu(&r, cmds);
+        let r = big(ui, Icon::WrapText, "Wrap\nText", true, true);
+        o::wrap_menu(app, &r, cmds);
+        let r = big(ui, Icon::BringForward, "Bring\nForward", true, true);
+        o::order_menu(&r, true, cmds);
+        let r = big(ui, Icon::SendBackward, "Send\nBackward", true, true);
+        o::order_menu(&r, false, cmds);
+        if big(ui, Icon::SelectionPane, "Selection\nPane", false, true).clicked() {
+            cmds.push(Cmd::SelectionPane);
         }
-        big(ui, Icon::SelectionPane, "Selection\nPane", false, false);
         column(ui, |ui| {
-            small(ui, Icon::Align, "Align", true, false);
-            small(ui, Icon::Group, "Group", true, false);
-            small(ui, Icon::Rotate, "Rotate", true, false);
+            let r = small(ui, Icon::Align, "Align", true, true);
+            o::align_menu(app, &r, cmds);
+            let r = small(ui, Icon::Group, "Group", true, true);
+            o::group_menu(&r, cmds);
+            let r = small(ui, Icon::Rotate, "Rotate", true, true);
+            o::rotate_menu(&r, cmds);
         });
     });
 }
 
-fn references(ui: &mut Ui, cmds: &mut Vec<Cmd>) {
+fn references(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
+    use super::refs_ui;
     group(ui, "Table of Contents", |ui| {
-        if big(ui, Icon::Toc, "Table of\nContents", true, true).clicked() {
-            cmds.push(Cmd::Unsupported("Table of Contents generation"));
-        }
+        let r = big(ui, Icon::Toc, "Table of\nContents", true, true);
+        refs_ui::toc_menu(app, &r, cmds);
         column(ui, |ui| {
-            small(ui, Icon::AddText, "Add Text", true, false);
-            small(ui, Icon::Update, "Update Table", false, false);
+            let r = small(ui, Icon::AddText, "Add Text", true, true);
+            refs_ui::add_text_menu(&r, cmds);
+            if small(ui, Icon::Update, "Update Table", false, true).clicked() {
+                cmds.push(Cmd::UpdateTables);
+            }
         });
     });
     group(ui, "Footnotes", |ui| {
         if big(ui, Icon::Footnote, "Insert\nFootnote", false, true).clicked() {
-            cmds.push(Cmd::Unsupported("Insert Footnote"));
+            cmds.push(Cmd::InsertFootnote);
         }
         column(ui, |ui| {
-            small(ui, Icon::Endnote, "Insert Endnote", false, false);
-            small(ui, Icon::NextFootnote, "Next Footnote", true, false);
-            small(ui, Icon::ShowNotes, "Show Notes", false, false);
+            if small(ui, Icon::Endnote, "Insert Endnote", false, true).clicked() {
+                cmds.push(Cmd::InsertEndnote);
+            }
+            let r = small(ui, Icon::NextFootnote, "Next Footnote", true, true);
+            refs_ui::next_note_menu(&r, cmds);
+            if small(ui, Icon::ShowNotes, "Show Notes", false, true).clicked() {
+                cmds.push(Cmd::ShowNotes);
+            }
         });
     });
     group(ui, "Citations & Bibliography", |ui| {
-        big(ui, Icon::Citation, "Insert\nCitation", true, false);
+        let r = big(ui, Icon::Citation, "Insert\nCitation", true, true);
+        refs_ui::citation_menu(app, &r, cmds);
         column(ui, |ui| {
-            small(ui, Icon::ManageSources, "Manage Sources", false, false);
-            small(ui, Icon::Generic, "Style: APA", true, false);
-            small(ui, Icon::Bibliography, "Bibliography", true, false);
+            if small(ui, Icon::ManageSources, "Manage Sources", false, true).clicked() {
+                cmds.push(Cmd::ManageSources);
+            }
+            let (_, style) = rusty_document_writer::citations::sources(&app.doc);
+            let label = tf("Style: {}", &[&rusty_document_writer::citations::STYLES[style].0]);
+            let r = small(ui, Icon::Generic, &label, true, true);
+            refs_ui::style_menu(app, &r, cmds);
+            let r = small(ui, Icon::Bibliography, "Bibliography", true, true);
+            refs_ui::bibliography_menu(&r, cmds);
         });
     });
     group(ui, "Captions", |ui| {
-        big(ui, Icon::Caption, "Insert\nCaption", false, false);
+        if big(ui, Icon::Caption, "Insert\nCaption", false, true).clicked() {
+            cmds.push(Cmd::InsertCaption);
+        }
         column(ui, |ui| {
-            small(ui, Icon::TableOfFigures, "Insert Table of Figures", false, false);
-            small(ui, Icon::Update, "Update Table", false, false);
-            small(ui, Icon::CrossRef, "Cross-reference", false, false);
+            if small(ui, Icon::TableOfFigures, "Insert Table of Figures", false, true).clicked() {
+                cmds.push(Cmd::TableOfFigures);
+            }
+            if small(ui, Icon::Update, "captions\u{4}Update Table", false, true).clicked() {
+                cmds.push(Cmd::UpdateTables);
+            }
+            if small(ui, Icon::CrossRef, "Cross-reference", false, true).clicked() {
+                cmds.push(Cmd::CrossReference);
+            }
         });
     });
     group(ui, "Index", |ui| {
-        big(ui, Icon::MarkEntry, "Mark\nEntry", false, false);
+        if big(ui, Icon::MarkEntry, "Mark\nEntry", false, true).clicked() {
+            cmds.push(Cmd::MarkEntry);
+        }
         column(ui, |ui| {
-            small(ui, Icon::Index, "Insert Index", false, false);
-            small(ui, Icon::Update, "Update Index", false, false);
+            if small(ui, Icon::Index, "Insert Index", false, true).clicked() {
+                cmds.push(Cmd::InsertIndex);
+            }
+            if small(ui, Icon::Update, "Update Index", false, true).clicked() {
+                cmds.push(Cmd::UpdateTables);
+            }
         });
     });
     group(ui, "Table of Authorities", |ui| {
-        big(ui, Icon::MarkCitation, "Mark\nCitation", false, false);
+        if big(ui, Icon::MarkCitation, "Mark\nCitation", false, true).clicked() {
+            cmds.push(Cmd::MarkCitation);
+        }
+        column(ui, |ui| {
+            if small(ui, Icon::TableOfFigures, "Insert Table of Authorities", false, true).clicked() {
+                cmds.push(Cmd::InsertToa);
+            }
+            if small(ui, Icon::Update, "toa\u{4}Update Table", false, true).clicked() {
+                cmds.push(Cmd::UpdateTables);
+            }
+        });
     });
 }
 
@@ -1363,53 +1440,104 @@ fn mailings(ui: &mut Ui, _cmds: &mut Vec<Cmd>) {
     });
 }
 
-fn review(ui: &mut Ui, cmds: &mut Vec<Cmd>) {
+fn review(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
+    use super::review_ui;
+    use rusty_document_writer::layout::Markup;
     group(ui, "Proofing", |ui| {
-        big(ui, Icon::Spelling, "Spelling &\nGrammar", false, false);
+        if big(ui, Icon::Spelling, "Spelling &\nGrammar", false, true).clicked() {
+            cmds.push(Cmd::Spelling);
+        }
         column(ui, |ui| {
-            small(ui, Icon::Thesaurus, "Thesaurus", false, false);
+            if small(ui, Icon::Thesaurus, "Thesaurus", false, true).clicked() {
+                cmds.push(Cmd::Thesaurus);
+            }
             if small(ui, Icon::WordCount, "Word Count", false, true).clicked() {
                 cmds.push(Cmd::WordCount);
             }
         });
     });
     group(ui, "Speech", |ui| {
-        big(ui, Icon::ReadAloud, "Read\nAloud", false, false);
+        let reading = review_ui::reading(app);
+        let r = big(ui, Icon::ReadAloud, if reading { "Stop\nReading" } else { "Read\nAloud" }, false, true);
+        if reading {
+            ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(1.0, pal().border()), StrokeKind::Inside);
+        }
+        if r.clicked() {
+            cmds.push(Cmd::ReadAloud);
+        }
     });
     group(ui, "Accessibility", |ui| {
-        big(ui, Icon::Accessibility, "Check\nAccessibility", true, false);
+        if big(ui, Icon::Accessibility, "Check\nAccessibility", false, true).clicked() {
+            cmds.push(Cmd::Accessibility);
+        }
     });
     group(ui, "Language", |ui| {
-        big(ui, Icon::Language, "Language", true, false);
+        let r = big(ui, Icon::Language, "Language", true, true);
+        review_ui::language_menu(&r, cmds);
     });
     group(ui, "Comments", |ui| {
         column(ui, |ui| {
-            small(ui, Icon::NewComment, "New Comment", false, false);
-            small(ui, Icon::DeleteComment, "Delete", true, false);
-            small(ui, Icon::Prev, "Previous", false, false);
+            if small(ui, Icon::NewComment, "New Comment", false, true).clicked() {
+                cmds.push(Cmd::NewComment);
+            }
+            let r = small(ui, Icon::DeleteComment, "Delete", true, true);
+            review_ui::delete_comment_menu(&r, cmds);
+            if small(ui, Icon::Prev, "Previous", false, true).clicked() {
+                cmds.push(Cmd::PrevComment);
+            }
         });
         column(ui, |ui| {
-            small(ui, Icon::Next, "Next", false, false);
-            small(ui, Icon::Comment, "Show Comments", false, false);
+            if small(ui, Icon::Next, "Next", false, true).clicked() {
+                cmds.push(Cmd::NextComment);
+            }
+            let r = small(ui, Icon::Comment, "Show Comments", false, true);
+            if app.show_comments {
+                ui.painter().rect_stroke(r.rect, 3.0, Stroke::new(1.0, pal().border()), StrokeKind::Inside);
+            }
+            if r.clicked() {
+                cmds.push(Cmd::ToggleComments);
+            }
         });
     });
     group(ui, "Tracking", |ui| {
-        big(ui, Icon::TrackChanges, "Track\nChanges", true, false);
+        let on = app.doc.settings.track_revisions;
+        let r = big(ui, Icon::TrackChanges, "Track\nChanges", true, true);
+        if on {
+            ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(1.0, pal().border()), StrokeKind::Inside);
+        }
+        review_ui::track_menu(app, &r, cmds);
         column(ui, |ui| {
-            small(ui, Icon::Generic, "Simple Markup", true, false);
-            small(ui, Icon::Generic, "Show Markup", true, false);
-            small(ui, Icon::Generic, "Reviewing Pane", true, false);
+            let label = match app.markup {
+                Markup::Simple => "Simple Markup",
+                Markup::All => "All Markup",
+                Markup::None => "No Markup",
+                Markup::Original => "Original",
+            };
+            let r = small(ui, Icon::Generic, label, true, true);
+            review_ui::markup_menu(app, &r, cmds);
+            let r = small(ui, Icon::Generic, "Show Markup", true, true);
+            review_ui::show_markup_menu(app, &r, cmds);
+            if small(ui, Icon::Generic, "Reviewing Pane", false, true).clicked() {
+                cmds.push(Cmd::ReviewingPane);
+            }
         });
     });
     group(ui, "Changes", |ui| {
-        big(ui, Icon::Accept, "Accept", true, false);
-        big(ui, Icon::Reject, "Reject", true, false);
+        let r = big(ui, Icon::Accept, "Accept", true, true);
+        review_ui::accept_menu(&r, true, cmds);
+        let r = big(ui, Icon::Reject, "Reject", true, true);
+        review_ui::accept_menu(&r, false, cmds);
     });
     group(ui, "Compare", |ui| {
-        big(ui, Icon::Compare, "Compare", true, false);
+        let r = big(ui, Icon::Compare, "Compare", true, true);
+        review_ui::compare_menu(&r, cmds);
     });
     group(ui, "Protect", |ui| {
-        big(ui, Icon::Protect, "Protect", true, false);
+        let r = big(ui, Icon::Protect, "Protect", true, true);
+        if app.doc.settings.protection.is_some() {
+            ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(1.0, pal().border()), StrokeKind::Inside);
+        }
+        review_ui::protect_menu(app, &r, cmds);
     });
 }
 
@@ -1566,7 +1694,7 @@ fn page_number_menu(app: &App, r: &Response, cmds: &mut Vec<Cmd>) {
         });
         ui.separator();
         let has = app.doc.has_page_numbers();
-        if ui.add_enabled(has, egui::Button::new(tr("Remove Page Numbers")).frame(false).min_size(vec2(ui.available_width(), 24.0))).clicked() {
+        if ui.add_enabled(has, egui::Button::new(tr("Remove Page Numbers")).frame(false).min_size(vec2(ui.min_rect().width().max(150.0), 24.0))).clicked() {
             cmds.push(Cmd::RemovePageNumbers);
             ui.close();
         }

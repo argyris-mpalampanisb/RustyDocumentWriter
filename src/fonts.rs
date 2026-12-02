@@ -219,7 +219,8 @@ fn substitutes(family: &str) -> &'static [&'static str] {
             &["Aptos", "Calibri", "Carlito", "Segoe UI", "Arial", "Liberation Sans", "DejaVu Sans"]
         }
         "calibri" | "calibri light" => &["Carlito", "Segoe UI", "Arial", "Liberation Sans", "DejaVu Sans"],
-        "cambria" | "cambria math" => &["Caladea", "Cambria", "Times New Roman", "Liberation Serif", "DejaVu Serif"],
+        "cambria" => &["Caladea", "Cambria", "Times New Roman", "Liberation Serif", "DejaVu Serif"],
+        "cambria math" => &["STIX Two Math", "Latin Modern Math", "XITS Math", "TeX Gyre Termes Math", "Noto Sans Math", "Cambria", "DejaVu Serif"],
         "arial" | "helvetica" | "arial nova" => &["Liberation Sans", "Arimo", "Helvetica", "DejaVu Sans"],
         "times new roman" | "times" => &["Liberation Serif", "Tinos", "Times", "DejaVu Serif"],
         "courier new" | "courier" => &["Liberation Mono", "Cousine", "Consolas", "DejaVu Sans Mono"],
@@ -227,6 +228,10 @@ fn substitutes(family: &str) -> &'static [&'static str] {
         "wingdings" => &["Wingdings", "Segoe UI Symbol", "OpenSymbol"],
         "georgia" => &["Gelasio", "Times New Roman", "Liberation Serif"],
         "verdana" | "tahoma" => &["DejaVu Sans", "Segoe UI", "Arial"],
+        // Theme fonts offered by Design ▸ Fonts: keep serif faces serif.
+        "garamond" => &["EB Garamond", "Cormorant Garamond", "C059", "Liberation Serif", "DejaVu Serif"],
+        "book antiqua" | "palatino linotype" | "palatino" => &["Palatino Linotype", "Book Antiqua", "P052", "TeX Gyre Pagella", "Liberation Serif", "DejaVu Serif"],
+        "trebuchet ms" | "corbel" | "candara" => &["Trebuchet MS", "Corbel", "Ubuntu", "Noto Sans", "Liberation Sans", "DejaVu Sans"],
         "consolas" => &["Courier New", "Liberation Mono", "DejaVu Sans Mono"],
         "ms mincho" | "ms gothic" | "yu gothic" | "yu mincho" | "simsun" | "mingliu" | "dengxian" | "malgun gothic" => {
             &["Yu Gothic", "MS Gothic", "Microsoft YaHei", "Malgun Gothic", "Noto Sans CJK JP", "Noto Sans CJK SC"]

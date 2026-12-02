@@ -11,24 +11,26 @@ mod drawing;
 mod para;
 mod table;
 
-pub use drawing::{DrawingObj, DrawKind};
+pub use drawing::{alternate_drawing as alternate_drawing_pub, dml_color, geom_path, DrawingObj, DrawKind};
 
 use crate::document::Document;
 use crate::fonts::{FontDb, LoadedFont};
 use crate::model::Block;
 use crate::props::{Color, Resolver, SectionProps, TableCtx};
+use crate::xml::Element;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-pub use para::RStyle;
+pub use para::{RStyle, MATH_OFF};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Story {
     Body,
     HeaderFooter(String),
     Footnote(String),
+    Endnote(String),
 }
 
 /// Character effects drawn by the rasterizer around each glyph run:
@@ -69,9 +71,25 @@ pub enum Item {
         fx: TextFx,
     },
     Rect { x: f32, y: f32, w: f32, h: f32, color: Color },
-    Image { key: String, data: Arc<Vec<u8>>, x: f32, y: f32, w: f32, h: f32, crop: [f32; 4] },
+    /// A picture in the box (x, y, w, h), turned `rot` degrees clockwise about its centre
+    /// and mirrored first when flipped.
+    Image { key: String, data: Arc<Vec<u8>>, x: f32, y: f32, w: f32, h: f32, crop: [f32; 4], rot: f32, flip: (bool, bool) },
+    /// A polygon (closed) or polyline in page points, filled and/or stroked.
+    Path { pts: Vec<(f32, f32)>, closed: bool, fill: Option<Color>, stroke: Option<(Color, f32)> },
     /// A placeholder frame for content we can't draw yet (charts, SmartArt...).
     Placeholder { x: f32, y: f32, w: f32, h: f32, label: String },
+    /// Text drawn through an affine transform (rotated/stretched VML text paths such as
+    /// watermarks). Glyph x positions are in points along the baseline at `size`; `m` maps
+    /// that glyph space (x right, y down from the baseline) to the page:
+    /// `(m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5])`.
+    TextArt { font: Arc<LoadedFont>, size: f32, color: Color, alpha: f32, glyphs: Vec<(ab_glyph::GlyphId, f32)>, chars: Vec<char>, m: [f32; 6] },
+}
+
+impl std::fmt::Debug for Item {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (t, b) = self.top_bottom();
+        write!(f, "Item({t:.1}..{b:.1})")
+    }
 }
 
 impl Item {
@@ -87,12 +105,34 @@ impl Item {
                 *x += dx;
                 *y += dy;
             }
+            Item::TextArt { m, .. } => {
+                m[4] += dx;
+                m[5] += dy;
+            }
+            Item::Path { pts, .. } => {
+                for p in pts {
+                    p.0 += dx;
+                    p.1 += dy;
+                }
+            }
         }
+    }
+
+    /// Page-space bounding box (x0, y0, x1, y1) of a text-art item.
+    pub fn text_art_bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let Item::TextArt { size, glyphs, m, .. } = self else { return None };
+        let end = glyphs.last().map(|g| g.1 + size).unwrap_or(0.0);
+        let corners = [(0.0, -size), (end, -size), (0.0, size * 0.4), (end, size * 0.4)];
+        let pts: Vec<(f32, f32)> = corners.iter().map(|&(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])).collect();
+        let f = |sel: fn(&(f32, f32)) -> f32, max: bool| pts.iter().map(sel).fold(if max { f32::MIN } else { f32::MAX }, |a, b| if max { a.max(b) } else { a.min(b) });
+        Some((f(|p| p.0, false), f(|p| p.1, false), f(|p| p.0, true), f(|p| p.1, true)))
     }
     fn top_bottom(&self) -> (f32, f32) {
         match self {
             Item::Glyphs { y, size, .. } => (*y - size, *y + size * 0.3),
             Item::Rect { y, h, .. } | Item::Image { y, h, .. } | Item::Placeholder { y, h, .. } => (*y, *y + *h),
+            Item::TextArt { .. } => self.text_art_bounds().map(|b| (b.1, b.3)).unwrap_or((0.0, 0.0)),
+            Item::Path { pts, .. } => (pts.iter().map(|p| p.1).fold(f32::MAX, f32::min), pts.iter().map(|p| p.1).fold(f32::MIN, f32::max)),
         }
     }
 }
@@ -164,10 +204,15 @@ pub struct Page {
     pub footer_area: (f32, f32),
     /// Floating objects anchored in body paragraphs, in drawing order, for hit-testing.
     pub objects: Vec<PageObject>,
+    /// Where behind-text objects go in `items` (after the header/footer items).
+    pub behind_at: usize,
 }
 
 /// A floating object on a page (page coordinates, points) and where its drawing lives:
 /// the body paragraph `path` and the drawing's character offset `off` in it.
+/// A floating object waiting for its place in the stacking order: (page, z, behind text, items).
+pub type PendingFloat = (usize, u32, bool, Vec<Item>);
+
 #[derive(Clone, Debug)]
 pub struct PageObject {
     pub x: f32,
@@ -176,11 +221,40 @@ pub struct PageObject {
     pub h: f32,
     pub path: Vec<usize>,
     pub off: usize,
+    /// In line with text (else floating).
+    pub inline: bool,
+    pub rot: f32,
 }
 
 #[derive(Clone, Default)]
 pub struct LayoutOptions {
     pub show_marks: bool,
+    /// How tracked changes are shown.
+    pub markup: Markup,
+    /// Highlight commented text.
+    pub show_comments: bool,
+}
+
+/// Review ▸ Display for Review.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Markup {
+    /// The final text with a change bar next to changed lines.
+    #[default]
+    Simple,
+    /// Insertions underlined and deletions struck through, in the author's colour.
+    All,
+    /// The final text, no marks.
+    None,
+    /// The text before the changes.
+    Original,
+}
+
+/// The colour used for an author's changes.
+pub fn author_color(author: &str) -> Color {
+    const C: [(u8, u8, u8); 8] = [(0xB5, 0x08, 0x2E), (0x2E, 0x74, 0xB5), (0x54, 0x82, 0x35), (0x70, 0x30, 0xA0), (0xC5, 0x5A, 0x11), (0x1F, 0x7A, 0x7A), (0x8E, 0x4C, 0xA3), (0x9C, 0x6A, 0x00)];
+    let h = author.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    let (r, g, b) = C[(h % 8) as usize];
+    Color(r, g, b)
 }
 
 pub struct Layout {
@@ -275,6 +349,17 @@ pub struct Ctx<'a> {
     pub(crate) keep_alive: RefCell<Vec<Rc<DrawingObj>>>,
     pub footnotes: HashMap<String, Vec<Block>>,
     pub footnote_numbers: RefCell<HashMap<String, usize>>,
+    /// Endnotes in order of first reference.
+    pub endnote_order: RefCell<Vec<String>>,
+    /// The tracked change being laid out: (deletion?, author).
+    pub rev: RefCell<Option<(bool, String)>>,
+    /// Comments open at the start of each paragraph (keyed by its address) and while laying one out.
+    pub comment_open: HashMap<usize, Vec<String>>,
+    pub comment_active: RefCell<Vec<String>>,
+    /// Inline objects of the lines just emitted (moved to the page by the body flow).
+    pub inline_objects: RefCell<Vec<PageObject>>,
+    /// Floating objects waiting to be stacked by `relativeHeight`: (page, z, behind, items).
+    pub floats: RefCell<Vec<PendingFloat>>,
     pub current_footnote: RefCell<Option<String>>,
     pub cur_sect: RefCell<SectionProps>,
     pub cell_bg: RefCell<Option<Color>>,
@@ -283,17 +368,8 @@ pub struct Ctx<'a> {
 impl<'a> Ctx<'a> {
     pub fn new(doc: &'a Document, fonts: &'a FontDb, opts: &'a LayoutOptions) -> Ctx<'a> {
         let mut footnotes = HashMap::new();
-        if let Some(path) = doc.package.rels(&doc.main_part).into_iter().find(|r| r.rel_type == crate::opc::REL_FOOTNOTES) {
-            let p = crate::opc::Package::resolve_target(&doc.main_part, &path.target);
-            if let Some(x) = doc.package.get_xml(&p) {
-                for f in x.root.children_named("w:footnote") {
-                    if f.attr("w:type").is_none_or(|t| t == "normal") {
-                        if let Some(id) = f.attr("w:id") {
-                            footnotes.insert(id.to_string(), crate::model::parse_blocks(f));
-                        }
-                    }
-                }
-            }
+        for n in doc.footnotes.notes.iter().filter(|n| !n.special) {
+            footnotes.insert(n.id.clone(), n.blocks.clone());
         }
         Ctx {
             doc,
@@ -304,20 +380,43 @@ impl<'a> Ctx<'a> {
             keep_alive: RefCell::new(Vec::new()),
             footnotes,
             footnote_numbers: RefCell::new(HashMap::new()),
+            endnote_order: RefCell::new(Vec::new()),
+            rev: RefCell::new(None),
+            comment_open: if opts.show_comments { comment_ranges(doc) } else { HashMap::new() },
+            comment_active: RefCell::new(Vec::new()),
+            inline_objects: RefCell::new(Vec::new()),
+            floats: RefCell::new(Vec::new()),
             current_footnote: RefCell::new(None),
             cur_sect: RefCell::new(SectionProps::default()),
             cell_bg: RefCell::new(None),
         }
     }
 
+    /// The number shown for footnote/endnote `id` (numbered in order of first reference;
+    /// endnotes use their own sequence, lower-case roman unless the settings say otherwise).
+    pub fn note_number(&self, id: &str, endnote: bool) -> String {
+        let prefix = if endnote { "e:" } else { "f:" };
+        let key = format!("{prefix}{id}");
+        let n = {
+            let mut m = self.footnote_numbers.borrow_mut();
+            let next = m.keys().filter(|k| k.starts_with(prefix)).count() + 1;
+            *m.entry(key).or_insert(next)
+        };
+        if endnote && !self.endnote_order.borrow().iter().any(|e| e == id) {
+            self.endnote_order.borrow_mut().push(id.to_string());
+        }
+        let fmt = if endnote { &self.doc.settings.endnote_fmt } else { &self.doc.settings.footnote_fmt };
+        crate::props::format_number(n as i32, fmt)
+    }
+
+    /// The number of the note whose text is being laid out (for `w:footnoteRef`/`w:endnoteRef`).
     pub fn current_footnote_number(&self) -> String {
         let id = self.current_footnote.borrow().clone();
         match id {
-            Some(id) => {
-                let mut m = self.footnote_numbers.borrow_mut();
-                let next = m.len() + 1;
-                m.entry(id).or_insert(next).to_string()
-            }
+            Some(id) => match id.strip_prefix("e:") {
+                Some(e) => self.note_number(e, true),
+                None => self.note_number(&id, false),
+            },
             None => String::new(),
         }
     }
@@ -333,14 +432,8 @@ impl<'a> Ctx<'a> {
         match story {
             Story::Body => self.doc.main_part.clone(),
             Story::HeaderFooter(rid) => self.doc.header_footers.get(rid).map(|h| h.part.clone()).unwrap_or_default(),
-            Story::Footnote(_) => self
-                .doc
-                .package
-                .rels(&self.doc.main_part)
-                .into_iter()
-                .find(|r| r.rel_type == crate::opc::REL_FOOTNOTES)
-                .map(|r| crate::opc::Package::resolve_target(&self.doc.main_part, &r.target))
-                .unwrap_or_default(),
+            Story::Footnote(_) => self.doc.footnotes.part.clone().unwrap_or_default(),
+            Story::Endnote(_) => self.doc.endnotes.part.clone().unwrap_or_default(),
         }
     }
 }
@@ -380,6 +473,8 @@ pub(crate) struct Flow<'c, 'a> {
     /// Space-after carried across a next-page section break (subtracted from the
     /// first paragraph's space-before on the new page).
     pub section_carry: f32,
+    /// A drop-cap paragraph waiting to be placed beside the next paragraph.
+    pub pending_drop: Option<para::DropCap>,
 }
 
 impl<'c, 'a> Flow<'c, 'a> {
@@ -456,6 +551,7 @@ impl<'c, 'a> Flow<'c, 'a> {
             header_area: (s.margin_header, body_top),
             footer_area: (body_bottom, s.page_h - s.margin_footer),
             objects: Vec::new(),
+            behind_at: 0,
         });
         self.body_top = body_top;
         self.body_bottom = body_bottom;
@@ -491,6 +587,66 @@ impl<'c, 'a> Flow<'c, 'a> {
         self.new_page();
         self.natural_break = false;
         self.last_border_group = None;
+    }
+
+    /// Place a laid-out fragment in the flow, splitting it across columns/pages at its breaks.
+    fn place_frag(&mut self, mut fr: Frag) {
+        let mut guard = 0;
+        loop {
+            guard += 1;
+            let avail = self.avail();
+            if fr.height <= avail + 0.01 || guard > 200 {
+                let (x, y) = (self.col_x(), self.y);
+                self.y += fr.height;
+                fr.translate(x, y);
+                let p = self.page();
+                p.items.extend(fr.items);
+                p.lines.extend(fr.lines);
+                self.at_top = false;
+                return;
+            }
+            match fr.breaks.iter().copied().rfind(|b| *b > 0.01 && *b <= avail + 0.01) {
+                Some(cut) => {
+                    let rest = fr.split_off(cut);
+                    let (x, y) = (self.col_x(), self.y);
+                    fr.translate(x, y);
+                    let p = self.page();
+                    p.items.extend(fr.items);
+                    p.lines.extend(fr.lines);
+                    fr = rest;
+                    self.next_column(true);
+                }
+                None if self.at_top => {
+                    // Taller than a page and unbreakable: place it anyway.
+                    fr.breaks.clear();
+                    fr.height = 0.0;
+                }
+                None => self.next_column(true),
+            }
+        }
+    }
+
+    /// Endnotes, after the last paragraph: a short rule, then each note in order of reference.
+    fn place_endnotes(&mut self) {
+        let ids = self.ctx.endnote_order.borrow().clone();
+        if ids.is_empty() {
+            return;
+        }
+        if self.avail() < 24.0 {
+            self.next_column(true);
+        }
+        let (x, y) = (self.col_x(), self.y + self.pending_after.min(12.0));
+        self.page().items.push(Item::Rect { x, y: y + 6.0, w: 144.0, h: 0.5, color: Color::BLACK });
+        self.y = y + 12.0;
+        let w = self.col_w();
+        for id in ids {
+            let Some(note) = self.ctx.doc.endnotes.get(&id) else { continue };
+            *self.ctx.current_footnote.borrow_mut() = Some(format!("e:{id}"));
+            let mut counters = crate::props::ListCounters::default();
+            let fr = para::layout_blocks(self.ctx, &note.blocks, w, &Story::Endnote(id.clone()), &[], None, &mut counters, None);
+            *self.ctx.current_footnote.borrow_mut() = None;
+            self.place_frag(fr);
+        }
     }
 
     fn draw_col_separators(&mut self) {
@@ -596,6 +752,102 @@ impl<'c, 'a> Flow<'c, 'a> {
     }
 }
 
+/// Band thickness of a page border: compound styles take several line widths.
+fn border_band(b: &crate::props::Border) -> f32 {
+    match b.style.as_str() {
+        "triple" => b.width * 5.0,
+        s if s.starts_with("thinThick") || s.starts_with("thickThin") => b.width * 3.0,
+        _ => b.width,
+    }
+}
+
+/// Draw one border side as the band `(x, y, w, h)`; `horizontal` = top/bottom,
+/// `outer_first` = the band's first edge (top or left) faces away from the text.
+fn border_side(items: &mut Vec<Item>, b: &crate::props::Border, (x, y, w, h): (f32, f32, f32, f32), horizontal: bool, outer_first: bool) {
+    let c = b.color.unwrap_or(Color::BLACK);
+    let t = if horizontal { h } else { w };
+    let len = if horizontal { w } else { h };
+    // A line across the band at offset `o` (from the band's first edge) with thickness `th`.
+    let mut line = |o: f32, th: f32| {
+        if horizontal {
+            items.push(Item::Rect { x, y: y + o, w, h: th, color: c });
+        } else {
+            items.push(Item::Rect { x: x + o, y, w: th, h, color: c });
+        }
+    };
+    // Lines listed from the outer edge inwards as (offset, thickness) fractions of the band.
+    let style = b.style.as_str();
+    let parts: Vec<(f32, f32)> = match style {
+        "double" => vec![(0.0, 1.0 / 3.0), (2.0 / 3.0, 1.0 / 3.0)],
+        "triple" => vec![(0.0, 0.2), (0.4, 0.2), (0.8, 0.2)],
+        s if s.starts_with("thickThin") => vec![(0.0, 0.5), (5.0 / 6.0, 1.0 / 6.0)],
+        s if s.starts_with("thinThick") => vec![(0.0, 1.0 / 6.0), (0.5, 0.5)],
+        "dotted" | "dashed" | "dashSmallGap" | "dotDash" | "dotDotDash" => {
+            let (on, off) = match style {
+                "dotted" => (t, t),
+                "dashSmallGap" => (t * 3.0, t),
+                _ => (t * 3.0, t * 2.0),
+            };
+            let mut p = 0.0;
+            while p < len - 0.01 {
+                let seg = on.min(len - p);
+                if horizontal {
+                    items.push(Item::Rect { x: x + p, y, w: seg, h: t, color: c });
+                } else {
+                    items.push(Item::Rect { x, y: y + p, w: t, h: seg, color: c });
+                }
+                p += on + off;
+            }
+            return;
+        }
+        _ => vec![(0.0, 1.0)],
+    };
+    for (o, th) in parts {
+        let off = if outer_first { o * t } else { t - (o + th) * t };
+        line(off, th * t);
+    }
+}
+
+/// Page borders of a section (`w:pgBorders`), measured from the text or from the page edge.
+fn page_borders(sp: &SectionProps, items: &mut Vec<Item>) {
+    let get = |side: &str| sp.page_borders.iter().find(|(s, b)| s == side && b.is_visible()).map(|(_, b)| b);
+    let (top, left, bottom, right) = (get("top"), get("left"), get("bottom"), get("right"));
+    let band = |b: Option<&crate::props::Border>| b.map(border_band).unwrap_or(0.0);
+    let space = |b: Option<&crate::props::Border>| b.map(|b| b.space).unwrap_or(0.0);
+    // Outer edges of the frame.
+    let (l, t, r, btm) = if sp.page_border_from_page {
+        (space(left), space(top), sp.page_w - space(right), sp.page_h - space(bottom))
+    } else {
+        (
+            sp.margin_left + sp.gutter - space(left) - band(left),
+            sp.margin_top - space(top) - band(top),
+            sp.page_w - sp.margin_right + space(right) + band(right),
+            sp.page_h - sp.margin_bottom + space(bottom) + band(bottom),
+        )
+    };
+    if let Some(b) = top {
+        border_side(items, b, (l, t, r - l, band(Some(b))), true, true);
+    }
+    if let Some(b) = bottom {
+        border_side(items, b, (l, btm - band(Some(b)), r - l, band(Some(b))), true, false);
+    }
+    if let Some(b) = left {
+        border_side(items, b, (l, t, band(Some(b)), btm - t), false, true);
+    }
+    if let Some(b) = right {
+        border_side(items, b, (r - band(Some(b)), t, band(Some(b)), btm - t), false, false);
+    }
+    // Shadow: a second band of the same weight outside the bottom and right edges.
+    if let (Some(b), Some(rb)) = (bottom, right)
+        && (b.shadow || rb.shadow)
+    {
+        let w = band(Some(b)).max(band(Some(rb)));
+        let c = b.color.unwrap_or(Color::BLACK);
+        items.push(Item::Rect { x: l + w, y: btm, w: r - l, h: w, color: c });
+        items.push(Item::Rect { x: r, y: t + w, w, h: btm - t, color: c });
+    }
+}
+
 pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> Layout {
     let ctx = Ctx::new(doc, fonts, opts);
     let sections = doc.sections();
@@ -624,6 +876,7 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
         outline: Vec::new(),
         last_border_group: None,
         section_carry: 0.0,
+        pending_drop: None,
     };
     flow.begin_section(0, sections[0].1.clone(), true);
 
@@ -662,6 +915,7 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
         }
         i += 1;
     }
+    flow.place_endnotes();
     flow.draw_footnotes();
     flow.draw_col_separators();
 
@@ -711,26 +965,172 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
             extra_items.extend(fr.items);
             extra_lines.extend(fr.lines);
         }
-        // Headers/footers are drawn beneath body text.
+        // Headers/footers are drawn beneath body text (and behind-text objects above them).
+        page.behind_at = extra_items.len();
         extra_items.append(&mut page.items);
         page.items = extra_items;
         page.lines.extend(extra_lines);
         // Page borders.
-        for (side, b) in &sp.page_borders {
-            if !b.is_visible() {
-                continue;
-            }
-            let c = b.color.unwrap_or(Color::BLACK);
-            let (l, t, r, btm) = (sp.margin_left - b.space - b.width, sp.margin_top - b.space - b.width, sp.page_w - sp.margin_right + b.space, sp.page_h - sp.margin_bottom + b.space);
-            let it = match side.as_str() {
-                "top" => Item::Rect { x: l, y: t, w: r - l + b.width, h: b.width, color: c },
-                "bottom" => Item::Rect { x: l, y: btm, w: r - l + b.width, h: b.width, color: c },
-                "left" => Item::Rect { x: l, y: t, w: b.width, h: btm - t + b.width, color: c },
-                "right" => Item::Rect { x: r, y: t, w: b.width, h: btm - t + b.width, color: c },
-                _ => continue,
-            };
-            page.items.push(it);
+        let show = match sp.page_border_display.as_str() {
+            "firstPage" => page_in_sec == 1,
+            "notFirstPage" => page_in_sec != 1,
+            _ => true,
+        };
+        if show {
+            page_borders(&sp, &mut page.items);
+        }
+    }
+    line_numbers(&ctx, &sections, &mut pages);
+    // Floating objects in stacking order: behind the text first (above headers), the
+    // others on top of everything.
+    let mut floats = std::mem::take(&mut *ctx.floats.borrow_mut());
+    floats.sort_by_key(|f| (f.0, f.1));
+    for (pi, _, behind, items) in floats {
+        let Some(page) = pages.get_mut(pi) else { continue };
+        if behind {
+            let at = page.behind_at.min(page.items.len());
+            let n = items.len();
+            page.items.splice(at..at, items);
+            page.behind_at = at + n;
+        } else {
+            page.items.extend(items);
         }
     }
     Layout { pages, outline: flow.outline }
+}
+
+/// Comments still open at the start of each paragraph that is inside a comment's range
+/// (ranges can span paragraphs), keyed by the paragraph's address.
+fn comment_ranges(doc: &Document) -> HashMap<usize, Vec<String>> {
+    let mut map = HashMap::new();
+    let mut open: Vec<String> = Vec::new();
+    fn inl(items: &[crate::model::Inline], open: &mut Vec<String>) {
+        for i in items {
+            match i {
+                crate::model::Inline::Other(e) if e.name == "w:commentRangeStart" => open.push(e.attr("w:id").unwrap_or("").to_string()),
+                crate::model::Inline::Other(e) if e.name == "w:commentRangeEnd" => {
+                    let id = e.attr("w:id").unwrap_or("");
+                    open.retain(|x| x != id);
+                }
+                crate::model::Inline::Container { children, .. } => inl(children, open),
+                _ => {}
+            }
+        }
+    }
+    fn walk(blocks: &[Block], open: &mut Vec<String>, map: &mut HashMap<usize, Vec<String>>) {
+        for b in blocks {
+            match b {
+                Block::Paragraph(p) => {
+                    if !open.is_empty() {
+                        map.insert(p as *const _ as usize, open.clone());
+                    }
+                    inl(&p.inlines, open);
+                }
+                Block::Table(t) => {
+                    for r in t.rows() {
+                        for c in r.cells() {
+                            walk(&c.blocks, open, map);
+                        }
+                    }
+                }
+                Block::Sdt { content, .. } => walk(content, open, map),
+                Block::Other(_) => {}
+            }
+        }
+    }
+    walk(&doc.body, &mut open, &mut map);
+    map
+}
+
+/// Is the paragraph at `path` inside a table?
+fn in_table(blocks: &[Block], path: &[usize]) -> bool {
+    match path.split_first().and_then(|(&i, rest)| blocks.get(i).map(|b| (b, rest))) {
+        Some((Block::Table(_), _)) => true,
+        Some((Block::Sdt { content, .. }, rest)) => in_table(content, rest),
+        _ => false,
+    }
+}
+
+/// Line numbers (`w:lnNumType`) in the left margin of each column, for body text
+/// outside tables, skipping paragraphs with `w:suppressLineNumbers`.
+fn line_numbers(ctx: &Ctx, sections: &[(usize, SectionProps)], pages: &mut [Page]) {
+    if sections.iter().all(|s| s.1.line_numbers.is_none()) {
+        return;
+    }
+    // Numbers use the "Line Number" character style over the default paragraph style.
+    let ln_rpr = Element::new("w:rPr").with_child(Element::new("w:rStyle").with_attr("w:val", "LineNumber"));
+    let pstyle = ctx.doc.styles.default_para.clone().unwrap_or_else(|| "Normal".into());
+    let st = para::rstyle(ctx, &pstyle, Some(&ln_rpr), None, false);
+    let fm = &st.fm[0];
+    let color = st.rp.color.unwrap_or(Color::BLACK);
+    let mut suppressed: HashMap<Vec<usize>, bool> = HashMap::new();
+    let mut n = 0u32;
+    let mut last_sec = usize::MAX;
+    for page in pages.iter_mut() {
+        let sp = &sections[page.section.min(sections.len() - 1)].1;
+        let Some(ln) = &sp.line_numbers else {
+            last_sec = page.section;
+            continue;
+        };
+        let new_sec = page.section != last_sec;
+        if ln.restart == "newPage" || (new_sec && (ln.restart == "newSection" || last_sec == usize::MAX)) {
+            n = ln.start - 1;
+        }
+        last_sec = page.section;
+        let cols = sp.columns();
+        let dist = ln.distance.unwrap_or(if cols.len() > 1 { 9.35 } else { 18.0 });
+        let mut out = Vec::new();
+        let mut last_line: Option<(Vec<usize>, f32)> = None;
+        for l in &page.lines {
+            if l.story != Story::Body || l.path.first() == Some(&usize::MAX) || in_table(&ctx.doc.body, &l.path) {
+                continue;
+            }
+            // A line is listed once even if its paragraph was split (same path and baseline).
+            if last_line.as_ref().is_some_and(|(p, b)| *p == l.path && (*b - l.baseline).abs() < 0.01) {
+                continue;
+            }
+            last_line = Some((l.path.clone(), l.baseline));
+            let sup = *suppressed.entry(l.path.clone()).or_insert_with(|| {
+                crate::edit::para_in(&ctx.doc.body, &l.path).is_some_and(|p| {
+                    // Frames (drop caps included) aren't numbered.
+                    let pp = ctx.res.para(p.ppr.as_ref(), None);
+                    pp.suppress_line_numbers || pp.frame
+                })
+            });
+            if sup {
+                continue;
+            }
+            n += 1;
+            if !n.is_multiple_of(ln.count_by) {
+                continue;
+            }
+            // The column the line sits in.
+            let base_x = sp.margin_left + sp.gutter;
+            let col_x = cols.iter().rev().map(|c| base_x + c.0).find(|&x| x <= l.left + 0.5).unwrap_or(base_x);
+            let text = n.to_string();
+            let mut glyphs = Vec::new();
+            let mut chars = Vec::new();
+            let w: f32 = text.chars().map(|c| fm.font.glyph(c).1 * st.size / fm.font.upm).sum();
+            let mut x = col_x - dist - w;
+            for c in text.chars() {
+                let (g, adv) = fm.font.glyph(c);
+                glyphs.push((g, x));
+                chars.push(c);
+                x += adv * st.size / fm.font.upm;
+            }
+            out.push(Item::Glyphs {
+                font: fm.font.clone(),
+                size: st.size,
+                color,
+                y: l.baseline,
+                glyphs,
+                chars,
+                synth_bold: fm.synth_bold,
+                synth_italic: fm.synth_italic,
+                scale_x: 1.0,
+                fx: TextFx::default(),
+            });
+        }
+        page.items.extend(out);
+    }
 }

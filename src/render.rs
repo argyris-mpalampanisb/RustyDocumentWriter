@@ -562,7 +562,7 @@ impl Renderer {
                     }
                     stamp_all(r, &run, 0, 0, *color, 1.0);
                 }
-                Item::Image { key, data, x, y, w, h, crop } => {
+                Item::Image { key, data, x, y, w, h, crop, rot, flip } => {
                     let dw = (w * scale).round().max(1.0) as u32;
                     let dh = (h * scale).round().max(1.0) as u32;
                     if dw > 8000 || dh > 8000 {
@@ -612,19 +612,140 @@ impl Renderer {
                     let ox = (x * scale).round() as i32;
                     let oy = (y * scale).round() as i32;
                     match scaled {
-                        Some(img) => {
+                        Some(img) if *rot == 0.0 && !flip.0 && !flip.1 => {
                             for (ix, iy, p) in img.enumerate_pixels() {
                                 let a = p[3] as f32 / 255.0;
                                 r.blend(ox + ix as i32, oy + iy as i32, Color(p[0], p[1], p[2]), a);
                             }
                         }
+                        Some(img) => blit_transformed(r, &img, (x + w / 2.0) * scale, (y + h / 2.0) * scale, *rot, *flip),
                         None => draw_placeholder(r, x * scale, y * scale, w * scale, h * scale),
                     }
                 }
                 Item::Placeholder { x, y, w, h, .. } => draw_placeholder(r, x * scale, y * scale, w * scale, h * scale),
+                Item::TextArt { .. } => paint_text_art(r, it, scale),
+                Item::Path { pts, closed, fill, stroke } => paint_path(r, pts, *closed, *fill, *stroke, scale),
             }
         }
     }
+}
+
+/// Draw a scaled picture rotated (degrees, clockwise) and flipped about the centre (cx, cy).
+fn blit_transformed(r: &mut Raster, img: &image::RgbaImage, cx: f32, cy: f32, rot: f32, flip: (bool, bool)) {
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let (s, c) = rot.to_radians().sin_cos();
+    let ext = ((w * c).abs() + (h * s).abs(), (w * s).abs() + (h * c).abs());
+    let (x0, y0) = ((cx - ext.0 / 2.0).floor() as i32, (cy - ext.1 / 2.0).floor() as i32);
+    for py in 0..=(ext.1.ceil() as i32) {
+        for px in 0..=(ext.0.ceil() as i32) {
+            // Inverse transform: page pixel → picture pixel.
+            let (dx, dy) = ((x0 + px) as f32 + 0.5 - cx, (y0 + py) as f32 + 0.5 - cy);
+            let (mut u, mut v) = (dx * c + dy * s, -dx * s + dy * c);
+            if flip.0 {
+                u = -u;
+            }
+            if flip.1 {
+                v = -v;
+            }
+            let (sx, sy) = (u + w / 2.0, v + h / 2.0);
+            if sx < 0.0 || sy < 0.0 || sx >= w || sy >= h {
+                continue;
+            }
+            let p = img.get_pixel(sx as u32, sy as u32);
+            r.blend(x0 + px, y0 + py, Color(p[0], p[1], p[2]), p[3] as f32 / 255.0);
+        }
+    }
+}
+
+/// Fill and/or stroke a polygon given in page points.
+fn paint_path(r: &mut Raster, pts: &[(f32, f32)], closed: bool, fill: Option<Color>, stroke: Option<(Color, f32)>, scale: f32) {
+    use ab_glyph_rasterizer::{point, Rasterizer};
+    if pts.len() < 2 {
+        return;
+    }
+    let fill_poly = |r: &mut Raster, poly: &[(f32, f32)], color: Color| {
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in poly {
+            x0 = x0.min(p.0 * scale);
+            y0 = y0.min(p.1 * scale);
+            x1 = x1.max(p.0 * scale);
+            y1 = y1.max(p.1 * scale);
+        }
+        let (ox, oy) = (x0.floor().max(0.0), y0.floor().max(0.0));
+        let w = ((x1.ceil().min(r.width as f32) - ox).max(0.0)) as usize + 1;
+        let h = ((y1.ceil().min(r.height as f32) - oy).max(0.0)) as usize + 1;
+        if w < 1 || h < 1 || w * h > 40_000_000 {
+            return;
+        }
+        let mut ras = Rasterizer::new(w, h);
+        for k in 0..poly.len() {
+            let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+            ras.draw_line(point(a.0 * scale - ox, a.1 * scale - oy), point(b.0 * scale - ox, b.1 * scale - oy));
+        }
+        let (bx, by) = (ox as i32, oy as i32);
+        ras.for_each_pixel_2d(|x, y, cov| {
+            if cov > 0.004 {
+                r.blend(bx + x as i32, by + y as i32, color, cov.min(1.0));
+            }
+        });
+    };
+    if let (Some(c), true) = (fill, closed) {
+        fill_poly(r, pts, c);
+    }
+    if let Some((c, w)) = stroke {
+        let hw = (w / 2.0).max(0.35 / scale);
+        let n = if closed { pts.len() } else { pts.len() - 1 };
+        for k in 0..n {
+            let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len = (dx * dx + dy * dy).sqrt();
+            if len < 1e-4 {
+                continue;
+            }
+            let (nx, ny) = (-dy / len * hw, dx / len * hw);
+            // Each segment as a quad, extended by half the width to close the joints.
+            let (ex, ey) = (dx / len * hw, dy / len * hw);
+            let q = [(a.0 - ex + nx, a.1 - ey + ny), (b.0 + ex + nx, b.1 + ey + ny), (b.0 + ex - nx, b.1 + ey - ny), (a.0 - ex - nx, a.1 - ey - ny)];
+            fill_poly(r, &q, c);
+        }
+    }
+}
+
+/// Fill the glyph outlines of a transformed text item (rotated or stretched text).
+fn paint_text_art(r: &mut Raster, it: &Item, scale: f32) {
+    use ab_glyph::OutlineCurve;
+    use ab_glyph_rasterizer::{point, Rasterizer};
+    let Item::TextArt { font, size, color, alpha, glyphs, m, .. } = it else { return };
+    let Some((x0, y0, x1, y1)) = it.text_art_bounds() else { return };
+    let (ox, oy) = ((x0 * scale).floor().max(0.0), (y0 * scale).floor().max(0.0));
+    let w = ((x1 * scale).ceil().min(r.width as f32) - ox).max(0.0) as usize + 1;
+    let h = ((y1 * scale).ceil().min(r.height as f32) - oy).max(0.0) as usize + 1;
+    if w < 2 || h < 2 || w * h > 40_000_000 {
+        return;
+    }
+    let k = size / font.upm;
+    // Font units (y up) at glyph origin gx → device pixels inside the raster window.
+    let map = |gx: f32, p: ab_glyph::Point| {
+        let (x, y) = (gx + p.x * k, -p.y * k);
+        point((m[0] * x + m[2] * y + m[4]) * scale - ox, (m[1] * x + m[3] * y + m[5]) * scale - oy)
+    };
+    let mut ras = Rasterizer::new(w, h);
+    for (gid, gx) in glyphs {
+        let Some(outline) = font.font.outline(*gid) else { continue };
+        for c in &outline.curves {
+            match *c {
+                OutlineCurve::Line(a, b) => ras.draw_line(map(*gx, a), map(*gx, b)),
+                OutlineCurve::Quad(a, b, c) => ras.draw_quad(map(*gx, a), map(*gx, b), map(*gx, c)),
+                OutlineCurve::Cubic(a, b, c, d) => ras.draw_cubic(map(*gx, a), map(*gx, b), map(*gx, c), map(*gx, d)),
+            }
+        }
+    }
+    let (bx, by) = (ox as i32, oy as i32);
+    ras.for_each_pixel_2d(|x, y, cov| {
+        if cov > 0.004 {
+            r.blend(bx + x as i32, by + y as i32, *color, cov.min(1.0) * alpha);
+        }
+    });
 }
 
 fn draw_placeholder(r: &mut Raster, x: f32, y: f32, w: f32, h: f32) {

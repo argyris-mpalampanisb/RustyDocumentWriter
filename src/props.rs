@@ -27,6 +27,28 @@ pub const PPR_ORDER: &[&str] = &[
     "w:textAlignment", "w:textboxTightWrap", "w:outlineLvl", "w:divId", "w:cnfStyle", "w:rPr", "w:sectPr", "w:pPrChange",
 ];
 
+/// Child order of `w:settings` (CT_Settings).
+pub const SETTINGS_ORDER: &[&str] = &[
+    "w:writeProtection", "w:view", "w:zoom", "w:removePersonalInformation", "w:removeDateAndTime", "w:doNotDisplayPageBoundaries",
+    "w:displayBackgroundShape", "w:printPostScriptOverText", "w:printFractionalCharacterWidth", "w:printFormsData", "w:embedTrueTypeFonts",
+    "w:embedSystemFonts", "w:saveSubsetFonts", "w:saveFormsData", "w:mirrorMargins", "w:alignBordersAndEdges", "w:bordersDoNotSurroundHeader",
+    "w:bordersDoNotSurroundFooter", "w:gutterAtTop", "w:hideSpellingErrors", "w:hideGrammaticalErrors", "w:activeWritingStyle", "w:proofState",
+    "w:formsDesign", "w:attachedTemplate", "w:linkStyles", "w:stylePaneFormatFilter", "w:stylePaneSortMethod", "w:documentType", "w:mailMerge",
+    "w:revisionView", "w:trackRevisions", "w:doNotTrackMoves", "w:doNotTrackFormatting", "w:documentProtection", "w:autoFormatOverride",
+    "w:styleLockTheme", "w:styleLockQFSet", "w:defaultTabStop", "w:autoHyphenation", "w:consecutiveHyphenLimit", "w:hyphenationZone",
+    "w:doNotHyphenateCaps", "w:showEnvelope", "w:summaryLength", "w:clickAndTypeStyle", "w:defaultTableStyle", "w:evenAndOddHeaders",
+    "w:bookFoldRevPrinting", "w:bookFold", "w:bookFoldPrinting", "w:drawingGridHorizontalSpacing", "w:drawingGridVerticalSpacing",
+    "w:displayHorizontalDrawingGridEvery", "w:displayVerticalDrawingGridEvery", "w:doNotUseMarginsForDrawingGridOrigin",
+    "w:drawingGridHorizontalOrigin", "w:drawingGridVerticalOrigin", "w:doNotShadeFormData", "w:noPunctuationKerning",
+    "w:characterSpacingControl", "w:printTwoOnOne", "w:strictFirstAndLastChars", "w:noLineBreaksAfter", "w:noLineBreaksBefore",
+    "w:savePreviewPicture", "w:doNotValidateAgainstSchema", "w:saveInvalidXml", "w:ignoreMixedContent", "w:alwaysShowPlaceholderText",
+    "w:doNotDemarcateInvalidXml", "w:saveXmlDataOnly", "w:useXSLTWhenSaving", "w:saveThroughXslt", "w:showXMLTags",
+    "w:alwaysMergeEmptyNamespace", "w:updateFields", "w:hdrShapeDefaults", "w:footnotePr", "w:endnotePr", "w:compat", "w:docVars",
+    "w:rsids", "m:mathPr", "w:attachedSchema", "w:themeFontLang", "w:clrSchemeMapping", "w:doNotIncludeSubdocsInStats",
+    "w:doNotAutoCompressPictures", "w:forceUpgrade", "w:captions", "w:readModeInkLockDown", "w:smartTagType", "sl:schemaLibrary",
+    "w:shapeDefaults", "w:doNotEmbedSmartTags", "w:decimalSymbol", "w:listSeparator",
+];
+
 pub const SECTPR_ORDER: &[&str] = &[
     "w:headerReference", "w:footerReference", "w:footnotePr", "w:endnotePr", "w:type", "w:pgSz", "w:pgMar", "w:paperSrc",
     "w:pgBorders", "w:lnNumType", "w:pgNumType", "w:cols", "w:formProt", "w:vAlign", "w:noEndnote", "w:titlePg",
@@ -286,6 +308,19 @@ pub struct Settings {
     pub clr_map: HashMap<String, String>,
     pub do_not_expand_shift_return: bool,
     pub balance_sbdcs: bool,
+    /// `w:footnotePr/w:numFmt` and `w:endnotePr/w:numFmt`.
+    pub footnote_fmt: String,
+    pub endnote_fmt: String,
+    /// `w:trackRevisions`.
+    pub track_revisions: bool,
+    /// `w:documentProtection` when enforced: its edit mode (readOnly, comments, trackedChanges, forms).
+    pub protection: Option<String>,
+    /// `w:autoHyphenation`.
+    pub auto_hyphenation: bool,
+    /// `w:doNotHyphenateCaps`.
+    pub no_hyphenate_caps: bool,
+    /// `w:hyphenationZone` in points (default 0.25").
+    pub hyphenation_zone: f32,
 }
 
 impl Default for Settings {
@@ -298,6 +333,13 @@ impl Default for Settings {
             clr_map: HashMap::new(),
             do_not_expand_shift_return: false,
             balance_sbdcs: false,
+            footnote_fmt: "decimal".into(),
+            endnote_fmt: "lowerRoman".into(),
+            track_revisions: false,
+            protection: None,
+            auto_hyphenation: false,
+            no_hyphenate_caps: false,
+            hyphenation_zone: 18.0,
         }
     }
 }
@@ -312,6 +354,22 @@ impl Settings {
         }
         s.even_and_odd_headers = root.child("w:evenAndOddHeaders").is_some_and(on_off);
         s.mirror_margins = root.child("w:mirrorMargins").is_some_and(on_off);
+        s.auto_hyphenation = root.child("w:autoHyphenation").is_some_and(on_off);
+        s.track_revisions = root.child("w:trackRevisions").is_some_and(on_off);
+        if let Some(f) = root.child("w:footnotePr").and_then(|p| p.child("w:numFmt")).and_then(|e| e.attr("w:val")) {
+            s.footnote_fmt = f.to_string();
+        }
+        if let Some(f) = root.child("w:endnotePr").and_then(|p| p.child("w:numFmt")).and_then(|e| e.attr("w:val")) {
+            s.endnote_fmt = f.to_string();
+        }
+        if let Some(p) = root.child("w:documentProtection")
+            && p.attr("w:enforcement").is_some_and(|v| matches!(v, "1" | "true" | "on")) {
+                s.protection = Some(p.attr("w:edit").unwrap_or("readOnly").to_string());
+            }
+        s.no_hyphenate_caps = root.child("w:doNotHyphenateCaps").is_some_and(on_off);
+        if let Some(z) = root.child("w:hyphenationZone").and_then(|e| pt_attr(e, "w:val")) {
+            s.hyphenation_zone = z;
+        }
         if let Some(c) = root.child("w:compat") {
             for cs in c.children_named("w:compatSetting") {
                 if cs.attr("w:name") == Some("compatibilityMode") {
@@ -1210,6 +1268,7 @@ pub struct Border {
     pub width: f32, // pt
     pub space: f32, // pt
     pub color: Option<Color>,
+    pub shadow: bool,
 }
 
 impl Border {
@@ -1228,6 +1287,7 @@ impl Border {
             width,
             space: e.attr("w:space").and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0),
             color: tc.color_of(e, "w:color", "w:themeColor", "w:themeTint", "w:themeShade").flatten(),
+            shadow: e.attr("w:shadow").is_some_and(|v| matches!(v, "1" | "true" | "on")),
         }
     }
 }
@@ -1261,7 +1321,10 @@ pub struct ParaProps {
     pub bidi: bool,
     pub snap_to_grid: bool,
     pub suppress_auto_hyphens: bool,
+    pub suppress_line_numbers: bool,
     pub frame: bool,
+    /// `w:framePr/@w:dropCap`: (in the margin, lines, distance from text in pt).
+    pub drop_cap: Option<(bool, u32, f32)>,
 }
 
 impl Default for ParaProps {
@@ -1294,6 +1357,8 @@ impl Default for ParaProps {
             bidi: false,
             snap_to_grid: true,
             suppress_auto_hyphens: false,
+            suppress_line_numbers: false,
+            drop_cap: None,
             frame: false,
         }
     }
@@ -1359,7 +1424,14 @@ fn apply_ppr(pp: &mut ParaProps, e: &Element, tc: &ThemeCtx) {
             "w:bidi" => pp.bidi = on_off(c),
             "w:snapToGrid" => pp.snap_to_grid = on_off(c),
             "w:suppressAutoHyphens" => pp.suppress_auto_hyphens = on_off(c),
-            "w:framePr" => pp.frame = true,
+            "w:suppressLineNumbers" => pp.suppress_line_numbers = on_off(c),
+            "w:framePr" => {
+                pp.frame = true;
+                pp.drop_cap = match c.attr("w:dropCap") {
+                    Some(k @ ("drop" | "margin")) => Some((k == "margin", c.attr("w:lines").and_then(|v| v.parse().ok()).unwrap_or(1u32).max(1), pt_attr(c, "w:hSpace").unwrap_or(0.0))),
+                    _ => None,
+                };
+            }
             "w:outlineLvl" => pp.outline_lvl = c.attr("w:val").and_then(|v| v.parse().ok()),
             "w:numPr" => {
                 let id = c.child("w:numId").and_then(|e| e.attr("w:val")).map(str::to_string);
@@ -1798,6 +1870,22 @@ pub struct SectionProps {
     pub grid_type: String,
     pub grid_pitch: f32,
     pub page_borders: Vec<(String, Border)>,
+    /// `w:pgBorders/@w:offsetFrom="page"`: border spacing is measured from the page edge.
+    pub page_border_from_page: bool,
+    /// `w:pgBorders/@w:display`: allPages, firstPage or notFirstPage.
+    pub page_border_display: String,
+    /// `w:lnNumType`: (countBy, start, distance pt, restart) when line numbering is on.
+    pub line_numbers: Option<LineNumbering>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineNumbering {
+    pub count_by: u32,
+    pub start: u32,
+    /// Distance from the text; `None` = automatic (0.25" for one column, 0.13" otherwise).
+    pub distance: Option<f32>,
+    /// newPage, newSection or continuous.
+    pub restart: String,
 }
 
 impl Default for SectionProps {
@@ -1829,6 +1917,9 @@ impl Default for SectionProps {
             grid_type: "default".into(),
             grid_pitch: 0.0,
             page_borders: Vec::new(),
+            page_border_from_page: false,
+            page_border_display: "allPages".into(),
+            line_numbers: None,
         }
     }
 }
@@ -1910,7 +2001,21 @@ impl SectionProps {
                     s.grid_type = c.attr("w:type").unwrap_or("default").to_string();
                     s.grid_pitch = pt_attr(c, "w:linePitch").unwrap_or(0.0);
                 }
+                "w:lnNumType" => {
+                    let count_by = c.attr("w:countBy").and_then(|v| v.parse().ok()).unwrap_or(1u32);
+                    if count_by > 0 {
+                        s.line_numbers = Some(LineNumbering {
+                            count_by,
+                            // w:start is zero-based: the first number shown is start + 1.
+                            start: c.attr("w:start").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0) + 1,
+                            distance: pt_attr(c, "w:distance"),
+                            restart: c.attr("w:restart").unwrap_or("newPage").to_string(),
+                        });
+                    }
+                }
                 "w:pgBorders" => {
+                    s.page_border_from_page = c.attr("w:offsetFrom") == Some("page");
+                    s.page_border_display = c.attr("w:display").unwrap_or("allPages").to_string();
                     for b in c.elements() {
                         s.page_borders.push((b.local().to_string(), Border::parse(b, tc)));
                     }

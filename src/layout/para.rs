@@ -8,6 +8,7 @@ use crate::props::{Align, Border, Color, LineRule, ListCounters, ParaProps, RunP
 use crate::xml::Element;
 use std::rc::Rc;
 
+#[derive(Clone)]
 pub struct RStyle {
     pub rp: RunProps,
     pub fm: [FontMatch; 4],
@@ -48,6 +49,8 @@ pub struct Atom {
     pub asc: f32,
     pub desc: f32,
     pub is_obj: bool,
+    /// Part of a tracked change (gets a change bar).
+    pub rev: bool,
 }
 
 pub struct Line {
@@ -174,7 +177,7 @@ fn make_char_atom(ctx: &Ctx, c: char, st: &Rc<RStyle>, off: Option<usize>) -> At
     let asc = f.ascent(size) + f.leading(size) + st.raise.max(0.0);
     let desc = f.descent(size) - st.raise.min(0.0);
     let kind = if matches!(c, ' ' | '\u{00A0}' | '\u{3000}') { AK::Space(c) } else { AK::Char(ch) };
-    Atom { kind, off, st: st.clone(), font: Some(fm), size, glyph: Some(ch), w, asc, desc, is_obj: false }
+    Atom { kind, off, st: st.clone(), font: Some(fm), size, glyph: Some(ch), w, asc, desc, is_obj: false, rev: false }
 }
 
 fn simple_atom(kind: AK, st: &Rc<RStyle>, off: Option<usize>) -> Atom {
@@ -190,7 +193,37 @@ fn simple_atom(kind: AK, st: &Rc<RStyle>, off: Option<usize>) -> Atom {
         asc: f.ascent(st.size) + f.leading(st.size),
         desc: f.descent(st.size),
         is_obj: false,
+        rev: false,
     }
+}
+
+/// Run style as shown for review: tracked insertions/deletions in the author's colour
+/// (All Markup) and commented text shaded.
+fn review_style(ctx: &Ctx, st: Rc<RStyle>, format_change: bool) -> (Rc<RStyle>, bool) {
+    use super::Markup;
+    let rev = ctx.rev.borrow().clone();
+    let commented = ctx.opts.show_comments && !ctx.comment_active.borrow().is_empty();
+    let changed = rev.is_some() || format_change;
+    let markup = ctx.opts.markup;
+    let recolor = markup == Markup::All && rev.is_some();
+    if !recolor && !commented {
+        return (st, changed);
+    }
+    let mut s = (*st).clone();
+    if let (true, Some((del, author))) = (recolor, &rev) {
+        let c = super::author_color(author);
+        s.rp.color = Some(c);
+        if *del {
+            s.rp.strike = true;
+        } else {
+            s.rp.underline = Some("single".into());
+            s.rp.underline_color = Some(c);
+        }
+    }
+    if commented && s.rp.highlight.is_none() {
+        s.rp.shading = Some(Color(0xFB, 0xE4, 0xD5));
+    }
+    (Rc::new(s), changed)
 }
 
 // ---------------------------------------------------------------------------
@@ -214,6 +247,8 @@ pub fn build_atoms(
     let part = ctx.story_part(story);
     let mut fs = FieldState { stack: Vec::new() };
     let pstyle = pp.style_id.clone();
+    *ctx.comment_active.borrow_mut() = ctx.comment_open.get(&(p as *const Paragraph as usize)).cloned().unwrap_or_default();
+    *ctx.rev.borrow_mut() = None;
 
     fn hidden_by_field(fs: &FieldState) -> bool {
         fs.stack.iter().any(|(_, in_result)| !*in_result)
@@ -227,7 +262,7 @@ pub fn build_atoms(
         let pn = pn?;
         match kw.as_str() {
             "PAGE" => Some(crate::props::format_number(pn.page, &pn.fmt)),
-            "NUMPAGES" | "SECTIONPAGES" => Some(if pn.total > 0 { pn.total.to_string() } else { "1".into() }),
+            "NUMPAGES" | "SECTIONPAGES" if pn.total > 0 => Some(pn.total.to_string()),
             _ => None,
         }
     }
@@ -250,10 +285,24 @@ pub fn build_atoms(
             match it {
                 Inline::Run(r) => {
                     let st = rstyle(ctx, pstyle, r.rpr.as_ref(), tctx, false);
-                    let hidden = st.rp.vanish;
+                    let format_change = r.rpr.as_ref().is_some_and(|x| x.child("w:rPrChange").is_some());
+                    let (st, in_rev) = review_style(ctx, st, format_change);
+                    let markup = ctx.opts.markup;
+                    let in_ins = ctx.rev.borrow().as_ref().is_some_and(|(d, _)| !d);
+                    // The original view hides insertions (they keep their caret offsets).
+                    let hidden = st.rp.vanish || (markup == super::Markup::Original && in_ins);
+                    let first_atom = atoms.len();
                     for item in &r.items {
                         let len = item_len(item);
                         if deleted {
+                            // Deleted text takes no caret positions; shown struck through in All
+                            // Markup and as normal text in the original view.
+                            if matches!(markup, super::Markup::All | super::Markup::Original)
+                                && let RunItem::DelText(t) = item {
+                                    for c in t.chars() {
+                                        atoms.push(make_char_atom(ctx, c, &st, None));
+                                    }
+                                }
                             continue;
                         }
                         let o = *off;
@@ -338,6 +387,15 @@ pub fn build_atoms(
                                 atoms.push(a);
                             }
                             RunItem::Drawing(d) => push_drawing(ctx, d, &st, Some(o), part, atoms, floats),
+                            RunItem::Other(e) if crate::math::is_math(e) => {
+                                // An equation: one object on the baseline, one caret position.
+                                let color = st.rp.color.unwrap_or(Color::BLACK);
+                                let (items, w, h, desc) = crate::math::layout(e, ctx.fonts, st.size, color);
+                                let mut obj = DrawingObj::new(w, h, DrawKind::Items(items));
+                                obj.desc = desc;
+                                obj.name = "\u{1}eq".into();
+                                push_obj(ctx, obj, &st, Some(o), atoms, floats);
+                            }
                             RunItem::Other(e) => {
                                 if e.name == "mc:AlternateContent" {
                                     if let Some(d) = drawing::alternate_drawing(e) {
@@ -353,19 +411,17 @@ pub fn build_atoms(
                                     }
                                 } else if e.name == "w:footnoteReference" || e.name == "w:endnoteReference" {
                                     let id = e.attr("w:id").unwrap_or("").to_string();
-                                    let n = {
-                                        let mut m = ctx.footnote_numbers.borrow_mut();
-                                        let next = m.len() + 1;
-                                        *m.entry(id.clone()).or_insert(next)
-                                    };
+                                    let endnote = e.name == "w:endnoteReference";
+                                    let n = ctx.note_number(&id, endnote);
                                     let mut first = true;
-                                    for c in n.to_string().chars() {
-                                        let mut a = make_char_atom(ctx, c, &st, None);
-                                        if first && e.name == "w:footnoteReference" {
+                                    for c in n.chars() {
+                                        // The reference is one caret position (its first digit).
+                                        let mut a = make_char_atom(ctx, c, &st, if first { Some(o) } else { None });
+                                        if first && !endnote {
                                             a.kind = AK::FootnoteRef(id.clone());
                                             a.glyph = Some(c);
-                                            first = false;
                                         }
+                                        first = false;
                                         atoms.push(a);
                                     }
                                 } else if e.name == "w:footnoteRef" || e.name == "w:endnoteRef" {
@@ -378,9 +434,18 @@ pub fn build_atoms(
                             _ => {}
                         }
                     }
+                    if in_rev {
+                        for a in &mut atoms[first_atom..] {
+                            a.rev = true;
+                        }
+                    }
                 }
                 Inline::Container { shell, children } => {
                     let del = deleted || shell.name == "w:del" || shell.name == "w:moveFrom";
+                    // Remember which tracked change we're in (for colours and change bars).
+                    let rev_kind = matches!(shell.name.as_str(), "w:ins" | "w:moveTo" | "w:del" | "w:moveFrom")
+                        .then(|| (matches!(shell.name.as_str(), "w:del" | "w:moveFrom"), shell.attr("w:author").unwrap_or("").to_string()));
+                    let prev_rev = rev_kind.map(|r| ctx.rev.replace(Some(r)));
                     if shell.name == "w:fldSimple" {
                         let instr = shell.attr("w:instr").unwrap_or("").to_string();
                         let tmp = FieldState { stack: vec![(instr, true)] };
@@ -397,24 +462,20 @@ pub fn build_atoms(
                         }
                     }
                     rec(ctx, children, del, atoms, floats, off, fs, pstyle, tctx, part, pn);
-                }
-                Inline::Other(e) => {
-                    if e.name == "m:oMath" || e.name == "m:oMathPara" {
-                        let st = rstyle(ctx, pstyle, None, tctx, false);
-                        let mut rp2 = st.rp.clone();
-                        rp2.font_ascii = "Cambria Math".into();
-                        rp2.font_hansi = "Cambria Math".into();
-                        let fm = ctx.fonts.resolve("Cambria Math", false, false);
-                        let s2 = Rc::new(RStyle { rp: rp2, fm: [fm.clone(), fm.clone(), fm.clone(), fm], size: st.size, size_cs: st.size_cs, raise: 0.0 });
-                        let mut ts = Vec::new();
-                        e.find_all_local("t", &mut ts);
-                        for t in ts {
-                            for c in t.text().chars() {
-                                atoms.push(make_char_atom(ctx, c, &s2, None));
-                            }
-                        }
+                    if let Some(prev) = prev_rev {
+                        *ctx.rev.borrow_mut() = prev;
                     }
                 }
+                Inline::Other(e) if e.name == "w:commentRangeStart" || e.name == "w:commentRangeEnd" => {
+                    let id = e.attr("w:id").unwrap_or("").to_string();
+                    let mut open = ctx.comment_active.borrow_mut();
+                    if e.name == "w:commentRangeStart" {
+                        open.push(id);
+                    } else {
+                        open.retain(|x| *x != id);
+                    }
+                }
+                Inline::Other(_) => {}
             }
         }
     }
@@ -466,7 +527,9 @@ fn push_drawing(ctx: &Ctx, d: &Element, st: &Rc<RStyle>, off: Option<usize>, par
 fn push_obj(ctx: &Ctx, mut obj: DrawingObj, st: &Rc<RStyle>, off: Option<usize>, atoms: &mut Vec<Atom>, floats: &mut Vec<Rc<DrawingObj>>) {
     obj.src_off = off;
     let obj = Rc::new(obj);
-    if matches!(obj.kind, DrawKind::Shape { .. }) {
+    // Shapes hold paragraphs whose rPr addresses key the style cache: keep them (and
+    // groups of them) alive for the whole pass.
+    if matches!(obj.kind, DrawKind::Shape { .. } | DrawKind::Group(_)) {
         ctx.keep_alive.borrow_mut().push(obj.clone());
     }
     if obj.anchor.is_some() {
@@ -479,8 +542,8 @@ fn push_obj(ctx: &Ctx, mut obj: DrawingObj, st: &Rc<RStyle>, off: Option<usize>,
     } else {
         let mut a = simple_atom(AK::Obj(obj.clone()), st, off);
         a.w = obj.w;
-        a.asc = obj.h;
-        a.desc = 0.0;
+        a.asc = obj.h - obj.desc;
+        a.desc = obj.desc;
         a.is_obj = true;
         atoms.push(a);
     }
@@ -489,12 +552,93 @@ fn push_obj(ctx: &Ctx, mut obj: DrawingObj, st: &Rc<RStyle>, off: Option<usize>,
 // ---------------------------------------------------------------------------
 // Line breaking
 
+/// The hyphenation dictionary for a `w:lang` value (BCP 47), loaded once per language.
+fn dictionary(lang: Option<&str>) -> Option<std::sync::Arc<hyphenation::Standard>> {
+    use hyphenation::{Language, Load, Standard};
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static DICTS: OnceLock<Mutex<HashMap<String, Option<Arc<Standard>>>>> = OnceLock::new();
+    let tag = lang.unwrap_or("en-US").to_ascii_lowercase();
+    let primary = tag.split('-').next().unwrap_or("en").to_string();
+    let code = match (primary.as_str(), tag.as_str()) {
+        (_, "en-us") => "en-us".to_string(),
+        ("en", _) => "en-gb".to_string(),
+        ("el", _) => "el-monoton".to_string(),
+        (_, "de-ch") => "de-ch-1901".to_string(),
+        ("de", _) => "de-1996".to_string(),
+        ("sr", _) => "sr-cyrl".to_string(),
+        ("mn", _) => "mn-cyrl".to_string(),
+        ("no", _) => "nb".to_string(),
+        _ => primary,
+    };
+    let mut map = DICTS.get_or_init(|| Mutex::new(HashMap::new())).lock().ok()?;
+    map.entry(code.clone()).or_insert_with(|| Language::try_from_code(&code).and_then(|l| Standard::from_embedded(l).ok()).map(Arc::new)).clone()
+}
+
+/// Automatic hyphenation: insert invisible soft hyphens (`U+00AD`, no caret offset) at the
+/// dictionary's break points; the line breaker shows a hyphen where it uses one.
+fn hyphenate(ctx: &Ctx, atoms: &mut Vec<Atom>) {
+    use hyphenation::Hyphenator;
+    let mut out: Vec<Atom> = Vec::with_capacity(atoms.len() + atoms.len() / 8);
+    let mut i = 0;
+    let src = std::mem::take(atoms);
+    while i < src.len() {
+        let is_letter = |a: &Atom| matches!(a.kind, AK::Char(c) if c.is_alphabetic()) && a.font.is_some();
+        if !is_letter(&src[i]) {
+            out.push(src[i].clone());
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < src.len() && is_letter(&src[j]) && Rc::ptr_eq(&src[j].st, &src[i].st) {
+            j += 1;
+        }
+        let word: String = src[i..j].iter().map(|a| if let AK::Char(c) = a.kind { c } else { ' ' }).collect();
+        let n = j - i;
+        let caps = word.chars().all(|c| !c.is_lowercase());
+        let mut cuts: Vec<usize> = Vec::new();
+        // Words of five letters or more, not after a hyphenation-blocking character.
+        let lower = word.to_lowercase();
+        // Lowercasing can change byte lengths; only use it when the char count is kept.
+        if n >= 5
+            && !(caps && ctx.doc.settings.no_hyphenate_caps)
+            && !src[i].st.rp.vanish
+            && lower.chars().count() == n
+            && let Some(d) = dictionary(src[i].st.rp.lang.as_deref())
+        {
+            for b in d.hyphenate(&lower).breaks {
+                let k = lower[..b].chars().count();
+                if k >= 2 && n - k >= 2 {
+                    cuts.push(k);
+                }
+            }
+        }
+        for (k, a) in src[i..j].iter().enumerate() {
+            if cuts.contains(&k) {
+                let mut h = a.clone();
+                h.kind = AK::Char('\u{00AD}');
+                h.off = None;
+                h.w = 0.0;
+                h.glyph = None;
+                out.push(h);
+            }
+            out.push(a.clone());
+        }
+        i = j;
+    }
+    *atoms = out;
+}
+
 /// Maximum fraction by which compatibility mode 15 shrinks inter-word spaces in justified text.
 /// Calibrated against the reference: 0.25 reproduces its line breaks exactly on our
 /// justified-text corpus (0.20 and 0.30 both diverge).
 fn shrink_ratio() -> f32 {
     static R: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *R.get_or_init(|| std::env::var("RDW_SHRINK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.25))
+}
+
+fn soft_hyphen_at(atoms: &[Atom], i: usize) -> bool {
+    matches!(atoms[i].kind, AK::Char('\u{00AD}'))
 }
 
 fn can_break_after(atoms: &[Atom], i: usize) -> bool {
@@ -581,7 +725,7 @@ pub fn break_lines(
     label_jc: &str,
     label_suffix: &str,
     grid_pitch: Option<f32>,
-    mut limits: impl FnMut(f32, f32) -> LineLimits,
+    mut limits: impl FnMut(f32, f32, f32) -> LineLimits,
 ) -> Vec<Line> {
     let tabs = TabCtx { pp, default_tab: ctx.doc.settings.default_tab };
     let mut lines = Vec::new();
@@ -593,7 +737,17 @@ pub fn break_lines(
     let smart_justify = matches!(pp.align, Align::Justify | Align::Distribute) && ctx.doc.settings.compat_mode >= 15;
     loop {
         let start_x_base = if first { pp.ind_left + pp.ind_first } else { pp.ind_left };
-        let lim = limits(y_acc, mark.fm[0].font.line_height(mark.size));
+        // The line is at least as tall as an inline object that starts it; such an object
+        // also needs its whole width beside any float (else the line goes below the float).
+        let mut h_est = mark.fm[0].font.line_height(mark.size);
+        let mut lead_w = 0.0;
+        if let Some(a) = atoms[i.min(n)..].iter().find(|a| !matches!(a.kind, AK::Float))
+            && matches!(a.kind, AK::Obj(_))
+        {
+            h_est = h_est.max(a.asc + a.desc);
+            lead_w = a.w;
+        }
+        let lim = limits(y_acc, h_est, lead_w);
         let right = (width - pp.ind_right - lim.right).max(start_x_base + 1.0);
         let left_extra = lim.left;
         let mut x = start_x_base + left_extra;
@@ -625,6 +779,8 @@ pub fn break_lines(
         }
         let mut j = i;
         let mut last_break: Option<usize> = None;
+        // The last break that isn't a soft hyphen, with the line's content end there.
+        let mut last_word_break: Option<(usize, f32)> = None;
         let mut forced = None;
         let mut xs = Vec::new();
         // compatibilityMode 15 may shrink inter-word spaces of justified lines.
@@ -660,6 +816,7 @@ pub fn break_lines(
                     x += w;
                     shrinkable = 0.0;
                     last_break = Some(j + 1);
+                    last_word_break = Some((j + 1, x));
                     j += 1;
                     continue;
                 }
@@ -671,6 +828,7 @@ pub fn break_lines(
                     }
                     if can_break_after(atoms, j) {
                         last_break = Some(j + 1);
+                        last_word_break = Some((j + 1, x - widths[j]));
                     }
                     j += 1;
                     continue;
@@ -681,7 +839,26 @@ pub fn break_lines(
             let fits_by_shrinking = smart_justify && x + w - right <= shrinkable * shrink_ratio() + 0.01;
             if x + w > right + 0.01 && j > i && !fits_by_shrinking {
                 // Overflow: break at last opportunity or before this atom.
-                let brk = last_break.unwrap_or(j);
+                let mut brk = last_break.unwrap_or(j);
+                if brk > i && soft_hyphen_at(atoms, brk - 1) {
+                    // Hyphenation zone: don't hyphenate when breaking at the last space
+                    // leaves less than the zone empty (automatic hyphens only).
+                    if atoms[brk - 1].off.is_none()
+                        && let Some((wb, wx)) = last_word_break
+                        && wb > i
+                        && right - wx < ctx.doc.settings.hyphenation_zone
+                    {
+                        brk = wb;
+                    }
+                    if soft_hyphen_at(atoms, brk - 1) {
+                        // The break shows a hyphen.
+                        let a = &mut atoms[brk - 1];
+                        if let Some(f) = &a.font {
+                            widths[brk - 1] = f.font.advance('-', a.size);
+                        }
+                        a.glyph = Some('-');
+                    }
+                }
                 xs.truncate(brk - i);
                 j = brk;
                 // Drop trailing leaders beyond break.
@@ -690,7 +867,16 @@ pub fn break_lines(
             xs.push(x);
             x += w;
             if can_break_after(atoms, j) {
-                last_break = Some(j + 1);
+                if soft_hyphen_at(atoms, j) {
+                    // A hyphen must still fit on the line.
+                    let hw = atoms[j].font.as_ref().map(|f| f.font.advance('-', atoms[j].size)).unwrap_or(0.0);
+                    if x + hw <= right + 0.01 {
+                        last_break = Some(j + 1);
+                    }
+                } else {
+                    last_break = Some(j + 1);
+                    last_word_break = Some((j + 1, x));
+                }
             }
             j += 1;
         }
@@ -945,11 +1131,35 @@ pub fn measure(
     counters: &mut ListCounters,
     pn: Option<&PageNums>,
     grid_pitch: Option<f32>,
-    limits: impl FnMut(f32, f32) -> LineLimits,
+    limits: impl FnMut(f32, f32, f32) -> LineLimits,
 ) -> Measured {
-    let pp = ctx.res.para(p.ppr.as_ref(), tctx);
+    let mut pp = ctx.res.para(p.ppr.as_ref(), tctx);
+    // A display equation (m:oMathPara) alone in its paragraph is centred by default.
+    let mut math_para = None;
+    p.visit_runs(&mut |_, r, _| {
+        for it in &r.items {
+            if let RunItem::Other(e) = it
+                && e.name == "m:oMathPara"
+                && math_para.is_none()
+            {
+                math_para = Some(e.clone());
+            }
+        }
+    });
+    if let Some(mp) = &math_para {
+        if p.plain_text().trim_matches(|c: char| c.is_whitespace() || c == '\u{FFFC}').is_empty() {
+            pp.align = match mp.child_local("oMathParaPr").and_then(|x| x.child_local("jc")).and_then(|j| j.attr("m:val")) {
+                Some("left") => Align::Left,
+                Some("right") => Align::Right,
+                _ => Align::Center,
+            };
+        }
+    }
     let mark = rstyle(ctx, &pp.style_id, p.ppr.as_ref().and_then(|x| x.child("w:rPr")), tctx, true);
     let (mut atoms, para_len, floats) = build_atoms(ctx, p, &pp, story, tctx, pn);
+    if ctx.doc.settings.auto_hyphenation && !pp.suppress_auto_hyphens {
+        hyphenate(ctx, &mut atoms);
+    }
     // List label.
     let mut label = Vec::new();
     let mut label_jc = "left".to_string();
@@ -1037,6 +1247,11 @@ pub fn emit_line(
     let base = top + line.baseline;
     let atoms = &m.atoms[line.start..line.end];
     let para_bg = m.pp.shading.or(bg);
+    // Change bar in the left margin for lines with tracked changes.
+    if matches!(ctx.opts.markup, super::Markup::Simple | super::Markup::All) && *story == Story::Body && atoms.iter().any(|a| a.rev) {
+        let c = if ctx.opts.markup == super::Markup::Simple { Color(0xC0, 0x00, 0x00) } else { Color(0x80, 0x80, 0x80) };
+        items.push(Item::Rect { x: ox - 14.0, y: top, w: 0.75, h: line.height, color: c });
+    }
 
     // Backgrounds: highlight & run shading.
     for (k, a) in atoms.iter().enumerate() {
@@ -1151,8 +1366,18 @@ pub fn emit_line(
             }
             AK::Obj(obj) => {
                 let x = ox + line.xs[k];
-                let y = base - obj.h - a.st.raise;
+                let y = base - (obj.h - obj.desc) - a.st.raise;
                 emit_obj(ctx, obj, x, y, items);
+                // Equations are marked apart (`MATH_OFF` + their offset): they're edited, not arranged.
+                if let (Story::Body, Some(off)) = (story, a.off)
+                    && obj.name == "\u{1}eq"
+                {
+                    ctx.inline_objects.borrow_mut().push(super::PageObject { x, y, w: obj.w, h: obj.h, path: path.to_vec(), off: MATH_OFF + off, inline: true, rot: 0.0 });
+                } else if let (Story::Body, Some(off)) = (story, a.off) {
+                    if !obj.name.is_empty() || matches!(obj.kind, DrawKind::Image { .. } | DrawKind::Chart(_) | DrawKind::Group(_) | DrawKind::Shape { .. }) {
+                        ctx.inline_objects.borrow_mut().push(super::PageObject { x, y, w: obj.w, h: obj.h, path: path.to_vec(), off, inline: true, rot: obj.rot });
+                    }
+                }
             }
             _ => {}
         }
@@ -1366,20 +1591,67 @@ pub fn emit_line(
     });
 }
 
+/// `PageObject::off` of the n-th equation of a paragraph is `MATH_OFF + n`.
+pub const MATH_OFF: usize = 1_000_000;
+
 pub fn emit_obj(ctx: &Ctx, obj: &DrawingObj, x: f32, y: f32, items: &mut Vec<Item>) {
+    if obj.hidden {
+        return;
+    }
+    // Points of the box turned about its centre (rotation, then flips first).
+    let (cx, cy) = (x + obj.w / 2.0, y + obj.h / 2.0);
+    let (sn, cs) = obj.rot.to_radians().sin_cos();
+    let place = |pts: Vec<(f32, f32)>| -> Vec<(f32, f32)> {
+        pts.into_iter()
+            .map(|(px, py)| {
+                let (mut dx, mut dy) = (px - obj.w / 2.0, py - obj.h / 2.0);
+                if obj.flip.0 {
+                    dx = -dx;
+                }
+                if obj.flip.1 {
+                    dy = -dy;
+                }
+                (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs)
+            })
+            .collect()
+    };
     match &obj.kind {
         DrawKind::Image { key, data, crop } => {
-            items.push(Item::Image { key: key.clone(), data: data.clone(), x, y, w: obj.w, h: obj.h, crop: *crop });
+            items.push(Item::Image { key: key.clone(), data: data.clone(), x, y, w: obj.w, h: obj.h, crop: *crop, rot: obj.rot, flip: obj.flip });
         }
-        DrawKind::Shape { fill, line, text, insets, v_anchor, .. } => {
-            if let Some(f) = fill {
-                items.push(Item::Rect { x, y, w: obj.w, h: obj.h, color: *f });
-            }
-            if let Some((c, w)) = line {
-                items.push(Item::Rect { x, y, w: obj.w, h: *w, color: *c });
-                items.push(Item::Rect { x, y: y + obj.h - w, w: obj.w, h: *w, color: *c });
-                items.push(Item::Rect { x, y, w: *w, h: obj.h, color: *c });
-                items.push(Item::Rect { x: x + obj.w - w, y, w: *w, h: obj.h, color: *c });
+        DrawKind::Shape { fill, line, text, insets, v_anchor, geom, arrows } => {
+            if matches!(geom.as_str(), "line" | "straightConnector1" | "bentConnector3" | "curvedConnector3") {
+                if let Some((c, w)) = line {
+                    let pts = place(vec![(0.0, 0.0), (obj.w, obj.h)]);
+                    items.push(Item::Path { pts: pts.clone(), closed: false, fill: None, stroke: Some((*c, *w)) });
+                    // Arrow heads at the start (head) and end (tail).
+                    let head = |tip: (f32, f32), from: (f32, f32)| -> Vec<(f32, f32)> {
+                        let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
+                        let len = (dx * dx + dy * dy).sqrt().max(0.01);
+                        let (ux, uy) = (dx / len, dy / len);
+                        let s = (w * 3.0).max(5.0);
+                        vec![tip, (tip.0 - ux * s - uy * s * 0.5, tip.1 - uy * s + ux * s * 0.5), (tip.0 - ux * s + uy * s * 0.5, tip.1 - uy * s - ux * s * 0.5)]
+                    };
+                    if arrows.0 {
+                        items.push(Item::Path { pts: head(pts[0], pts[1]), closed: true, fill: Some(*c), stroke: None });
+                    }
+                    if arrows.1 {
+                        items.push(Item::Path { pts: head(pts[1], pts[0]), closed: true, fill: Some(*c), stroke: None });
+                    }
+                }
+            } else if geom == "rect" && obj.rot == 0.0 {
+                if let Some(f) = fill {
+                    items.push(Item::Rect { x, y, w: obj.w, h: obj.h, color: *f });
+                }
+                if let Some((c, w)) = line {
+                    items.push(Item::Rect { x, y, w: obj.w, h: *w, color: *c });
+                    items.push(Item::Rect { x, y: y + obj.h - w, w: obj.w, h: *w, color: *c });
+                    items.push(Item::Rect { x, y, w: *w, h: obj.h, color: *c });
+                    items.push(Item::Rect { x: x + obj.w - w, y, w: *w, h: obj.h, color: *c });
+                }
+            } else {
+                let pts = place(super::drawing::geom_path(geom, obj.w, obj.h));
+                items.push(Item::Path { pts, closed: true, fill: *fill, stroke: line.map(|(c, w)| (c, w)) });
             }
             if !text.is_empty() {
                 let inner_w = (obj.w - insets[0] - insets[2]).max(1.0);
@@ -1394,6 +1666,50 @@ pub fn emit_obj(ctx: &Ctx, obj: &DrawingObj, x: f32, y: f32, items: &mut Vec<Ite
                 fr.translate(x + insets[0], y + insets[1] + dy.max(0.0));
                 items.extend(fr.items);
             }
+        }
+        DrawKind::Group(members) => {
+            for (m, mx, my) in members {
+                emit_obj(ctx, m, x + mx, y + my, items);
+            }
+        }
+        DrawKind::Chart(c) => {
+            for mut it in c.items(ctx.fonts, obj.w, obj.h) {
+                it.translate(x, y);
+                items.push(it);
+            }
+        }
+        DrawKind::Items(v) => {
+            for it in v {
+                let mut it = it.clone();
+                it.translate(x, y);
+                items.push(it);
+            }
+        }
+        DrawKind::TextArt { text, family, bold, italic, color, alpha, rotation } => {
+            // Lay the text out at 100pt, then stretch it to fill the box (VML fitshape).
+            let fm = ctx.fonts.resolve(family, *bold, *italic);
+            let f = &fm.font;
+            let size = 100.0;
+            let mut glyphs = Vec::new();
+            let mut chars = Vec::new();
+            let mut gx = 0.0;
+            for ch in text.chars() {
+                let (g, adv) = f.glyph(ch);
+                glyphs.push((g, gx));
+                chars.push(ch);
+                gx += adv * size / f.upm;
+            }
+            let (asc, desc) = (f.ascent(size), f.descent(size));
+            if gx <= 0.0 || asc + desc <= 0.0 {
+                return;
+            }
+            let (sx, sy) = (obj.w / gx, obj.h / (asc + desc));
+            let (sin, cos) = rotation.to_radians().sin_cos();
+            let (cx, cy) = (x + obj.w / 2.0, y + obj.h / 2.0);
+            // Box-local origin of the glyph baseline, relative to the box centre.
+            let (lx, ly) = (-obj.w / 2.0, asc * sy - obj.h / 2.0);
+            let m = [sx * cos, sx * sin, -sy * sin, sy * cos, cx + lx * cos - ly * sin, cy + lx * sin + ly * cos];
+            items.push(Item::TextArt { font: f.clone(), size, color: *color, alpha: *alpha, glyphs, chars, m });
         }
         DrawKind::Placeholder(label) => {
             if obj.w > 0.0 && obj.h > 0.0 {
@@ -1493,7 +1809,7 @@ pub fn layout_blocks(
     for (path, b) in flat {
         match b {
             Block::Paragraph(p) => {
-                let m = measure(ctx, p, story, width, tctx, counters, pn, None, |_, _| LineLimits { left: 0.0, right: 0.0, push: 0.0 });
+                let m = measure(ctx, p, story, width, tctx, counters, pn, None, |_, _, _| LineLimits { left: 0.0, right: 0.0, push: 0.0 });
                 let same = prev.as_ref().is_some_and(|(s, _)| *s == m.pp.style_id);
                 let prev_ctx = prev.as_ref().is_some_and(|(_, c)| *c);
                 let before = if m.pp.contextual && same { 0.0 } else { m.pp.space_before };
@@ -1524,6 +1840,7 @@ pub fn layout_blocks(
                 for li in 0..m.lines.len() {
                     let cbg = *ctx.cell_bg.borrow();
                     emit_line(ctx, &m, li, 0.0, y, story, &path, cbg, &mut fr.items, &mut fr.lines);
+                    ctx.inline_objects.borrow_mut().clear();
                     y += m.lines[li].height + m.lines[li].y_skip;
                     fr.breaks.push(y);
                 }
@@ -1636,16 +1953,42 @@ fn grid_pitch(flow: &Flow) -> Option<f32> {
 /// Estimate the height of the first lines of a paragraph (for keep-with-next chains).
 fn first_lines_height(flow: &Flow, p: &Paragraph, count: usize) -> (f32, bool, f32, f32, f32) {
     let mut counters = flow.counters.clone();
-    let m = measure(flow.ctx, p, &Story::Body, flow.col_w(), None, &mut counters, None, grid_pitch(flow), |_, _| LineLimits { left: 0.0, right: 0.0, push: 0.0 });
+    let m = measure(flow.ctx, p, &Story::Body, flow.col_w(), None, &mut counters, None, grid_pitch(flow), |_, _, _| LineLimits { left: 0.0, right: 0.0, push: 0.0 });
     let n = if m.pp.widow_control && m.lines.len() > count { count.max(2).min(m.lines.len()) } else { count.min(m.lines.len()) };
     let h: f32 = m.lines[..n].iter().map(|l| l.height).sum();
     let full: f32 = m.height();
     (h, m.pp.keep_next, m.pp.space_before, full, m.pp.space_after)
 }
 
+/// A measured drop-cap paragraph (`w:framePr/@w:dropCap`), placed beside the first
+/// lines of the paragraph that follows it.
+pub struct DropCap {
+    m: Measured,
+    path: Vec<usize>,
+    margin: bool,
+    lines: usize,
+    h_space: f32,
+    width: f32,
+}
+
 pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, siblings: &[Block], idx: usize) {
     let ctx = flow.ctx;
     let pp0 = ctx.res.para(p.ppr.as_ref(), None);
+    // A drop cap takes no room in the flow: it is drawn next to the following paragraph.
+    if let Some((margin, lines, h_space)) = pp0.drop_cap
+        && matches!(siblings.get(idx + 1), Some(Block::Paragraph(_)))
+    {
+        let mut counters = flow.counters.clone();
+        let m = measure(ctx, p, &Story::Body, flow.col_w(), None, &mut counters, None, None, |_, _, _| LineLimits { left: 0.0, right: 0.0, push: 0.0 });
+        let width = m.lines.first().map(|l| {
+            (l.start..l.end).filter(|&k| matches!(m.atoms[k].kind, AK::Char(_) | AK::Obj(_))).map(|k| l.xs[k - l.start] + l.widths[k - l.start]).fold(0.0, f32::max)
+        });
+        if let Some(width) = width.filter(|w| *w > 0.0) {
+            flow.pending_drop = Some(DropCap { m, path, margin, lines: lines as usize, h_space, width });
+            return;
+        }
+    }
+    let drop = flow.pending_drop.take();
     if pp0.page_break_before && !(flow.at_top && flow.pages.len() <= 1 && flow.page().lines.is_empty()) && !flow.at_top {
         flow.page_break();
     }
@@ -1653,7 +1996,7 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
     if pp0.keep_next && !flow.at_top {
         let mut chain_h = 0.0;
         let mut counters = flow.counters.clone();
-        let m = measure(ctx, p, &Story::Body, flow.col_w(), None, &mut counters, None, grid_pitch(flow), |_, _| LineLimits { left: 0.0, right: 0.0, push: 0.0 });
+        let m = measure(ctx, p, &Story::Body, flow.col_w(), None, &mut counters, None, grid_pitch(flow), |_, _, _| LineLimits { left: 0.0, right: 0.0, push: 0.0 });
         // Spacing between paragraphs follows the max(after, before) rule.
         chain_h += flow.pending_after.max(m.pp.space_before) + m.height();
         let mut prev_after = m.pp.space_after;
@@ -1710,12 +2053,20 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
     let col_x = flow.col_x();
     let col_w = flow.col_w();
     let pn = PageNums { page: flow.page_number, total: 0, fmt: flow.sect.pg_num_fmt.clone() };
+    if let Some(dc) = drop.as_ref().filter(|d| !d.margin) {
+        // Text wraps around the cap for its first `lines` lines.
+        let mut c = flow.counters.clone();
+        let m0 = measure(ctx, p, &story, col_w, None, &mut c, Some(&pn), grid_pitch(flow), |_, _, _| LineLimits { left: 0.0, right: 0.0, push: 0.0 });
+        let h: f32 = m0.lines.iter().take(dc.lines).map(|l| l.height + l.y_skip).sum();
+        let y0 = flow.y + gap + bt;
+        flow.exclusions.push(Exclusion { x0: col_x, y0, x1: col_x + dc.width + dc.h_space, y1: y0 + h - 0.5, full: false });
+    }
     let mut counters_snapshot = flow.counters.clone();
     let gp = grid_pitch(flow);
     let mut m = {
         let excl = flow.exclusions.clone();
         let y0 = flow.y + gap + bt;
-        measure(ctx, p, &story, col_w, None, &mut flow.counters, Some(&pn), gp, |yr, h| limits_for(&excl, col_x, col_w, y0 + yr, h))
+        measure(ctx, p, &story, col_w, None, &mut flow.counters, Some(&pn), gp, |yr, h, min_w| limits_for(&excl, col_x, col_w, y0 + yr, h, min_w))
     };
     // Position floats anchored here, then re-measure if they introduce exclusions.
     if !m.floats.is_empty() {
@@ -1731,7 +2082,7 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
             flow.counters = counters_snapshot.clone();
             let excl = flow.exclusions.clone();
             let y0 = flow.y + gap + bt;
-            m = measure(ctx, p, &story, col_w, None, &mut flow.counters, Some(&pn), gp, |yr, h| limits_for(&excl, col_x, col_w, y0 + yr, h));
+            m = measure(ctx, p, &story, col_w, None, &mut flow.counters, Some(&pn), gp, |yr, h, min_w| limits_for(&excl, col_x, col_w, y0 + yr, h, min_w));
         }
     }
     counters_snapshot = flow.counters.clone();
@@ -1835,8 +2186,21 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
             let y = flow.y;
             let page = flow.pages.last_mut().unwrap();
             emit_line(ctx, &m, li + q, col_x, y, &story, &path, None, &mut page.items, &mut page.lines);
+            page.objects.append(&mut ctx.inline_objects.borrow_mut());
             flow.y += l.height + l.y_skip;
             forced = l.forced;
+        }
+        // The cap's baseline sits on the baseline of line `lines` (or the last line placed here).
+        if first_frag
+            && let Some(dc) = &drop
+            && let Some(cl) = dc.m.lines.first()
+        {
+            let q = dc.lines.min(k).max(1) - 1;
+            let above: f32 = m.lines[li..li + q].iter().map(|l| l.height + l.y_skip).sum();
+            let base = y_start + above + m.lines[li + q].baseline;
+            let x = if dc.margin { col_x - dc.width - dc.h_space.max(2.0) } else { col_x };
+            let page = flow.pages.last_mut().unwrap();
+            emit_line(ctx, &dc.m, 0, x, base - cl.baseline, &story, &dc.path, None, &mut page.items, &mut page.lines);
         }
         li += k;
         let finished = li >= n;
@@ -1883,7 +2247,9 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
     }
 }
 
-fn limits_for(excl: &[Exclusion], col_x: f32, col_w: f32, y: f32, h: f32) -> LineLimits {
+/// What floats leave free for a line at `y`, `h` tall, that must hold at least `min_w`
+/// points (an inline object that starts it).
+fn limits_for(excl: &[Exclusion], col_x: f32, col_w: f32, y: f32, h: f32, min_w: f32) -> LineLimits {
     let mut l = LineLimits { left: 0.0, right: 0.0, push: 0.0 };
     let (lx0, lx1) = (col_x, col_x + col_w);
     let mut y = y;
@@ -1897,7 +2263,8 @@ fn limits_for(excl: &[Exclusion], col_x: f32, col_w: f32, y: f32, h: f32) -> Lin
             }
             let free_left = e.x0 - lx0;
             let free_right = lx1 - e.x1;
-            if e.full || (free_left < 36.0 && free_right < 36.0) {
+            let room = free_left.max(free_right);
+            if e.full || (free_left < 36.0 && free_right < 36.0) || (min_w > 0.0 && room < min_w.min(col_w)) {
                 l.push += e.y1 - y;
                 y = e.y1;
                 moved = true;
@@ -1957,15 +2324,13 @@ fn place_float(flow: &mut Flow, f: &Rc<DrawingObj>, para_top: f32, ind_left: f32
     };
     let mut v = Vec::new();
     emit_obj(flow.ctx, f, x, y, &mut v);
+    let pi = flow.pages.len() - 1;
     let page = flow.page();
     if let Some(off) = f.src_off {
-        page.objects.push(super::PageObject { x, y, w: f.w, h: f.h, path: path.to_vec(), off });
+        page.objects.push(super::PageObject { x, y, w: f.w, h: f.h, path: path.to_vec(), off, inline: false, rot: f.rot });
     }
-    if a.behind {
-        page.items.splice(0..0, v);
-    } else {
-        page.items.extend(v);
-    }
+    // Stacked by relativeHeight once the page is complete.
+    flow.ctx.floats.borrow_mut().push((pi, a.z, a.behind, v));
     match a.wrap.as_str() {
         "wrapSquare" | "wrapTight" | "wrapThrough" => {
             flow.exclusions.push(Exclusion { x0: x - a.dist[2], y0: y - a.dist[0], x1: x + f.w + a.dist[3], y1: y + f.h + a.dist[1], full: false });

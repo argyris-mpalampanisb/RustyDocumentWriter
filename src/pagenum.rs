@@ -234,7 +234,7 @@ pub fn is_page_number_block(b: &Block) -> bool {
 
 impl Document {
     /// Every sectPr in the document, in order (body section breaks, then the final one).
-    fn sectprs_mut(&mut self) -> Vec<&mut Element> {
+    pub(crate) fn sectprs_mut(&mut self) -> Vec<&mut Element> {
         let mut out: Vec<&mut Element> = Vec::new();
         for b in self.body.iter_mut() {
             if let Block::Paragraph(p) = b {
@@ -249,7 +249,7 @@ impl Document {
 
     /// rIds of the default (odd/all pages), first-page and even-page headers or footers
     /// referenced anywhere in the document.
-    fn hf_rids(&mut self, footer: bool) -> Vec<String> {
+    pub(crate) fn hf_rids(&mut self, footer: bool) -> Vec<String> {
         let tag = if footer { "w:footerReference" } else { "w:headerReference" };
         let mut out: Vec<String> = Vec::new();
         for sp in self.sectprs_mut() {
@@ -266,7 +266,7 @@ impl Document {
     }
 
     /// Create an empty header/footer part and reference it as the default one of the first section.
-    fn create_hf(&mut self, footer: bool) -> String {
+    pub(crate) fn create_hf(&mut self, footer: bool) -> String {
         let (stem, root_tag, rel, ct) = if footer {
             ("footer", "w:ftr", opc::REL_FOOTER, "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml")
         } else {

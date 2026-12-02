@@ -82,13 +82,19 @@ We open the test documents in a **reference word processor**, record where every
 ### 📄 Documents
 - 📚 Sections: size, orientation, margins, columns, section breaks
 - 🔝 Headers & footers with `PAGE` / `NUMPAGES`
-- 📝 Footnotes
+- 📝 Footnotes and endnotes: insert, edit in place, next/previous, show notes
 - 🖼️ Inline & floating images, with wrapping
 - 🗃️ Tables: merges, shading, borders, style banding
 - 🔖 Lists, bullets, multilevel numbering
 - 🧾 Text boxes, borders, shading, highlights
-- ✏️ Tracked changes (insertions shown, deletions hidden)
+- ✏️ Track changes: typing, deleting and formatting are recorded as Word revisions; Simple, All, No Markup and Original views; accept/reject one, a selection or all; Reviewing pane; Compare two documents
+- 💬 Comments in balloons beside the page: add, edit, delete, previous/next, show/hide
+- 📚 References: table of contents (gallery, custom levels and leaders, update), captions with automatic numbering, table of figures, cross-references (headings, bookmarks, notes, captions; text, number, page, above/below), index (mark entry / mark all, two-column index), table of authorities, citations and bibliography (APA, Chicago, Harvard, IEEE, MLA; sources stored like Word's), links and bookmarks
+- 🔤 Proofing: spell checking as you type with the system's Hunspell or LibreOffice dictionaries (suggestions, Ignore All, Add to Dictionary), simple grammar checks, the Editor pane, a thesaurus (MyThes), proofing language per selection, Read Aloud (espeak-ng / the system voice), and an accessibility checker that can add alt text
+- 🔒 Restrict editing (read only, comments, tracked changes) with a SHA-512 password, as Word does
 - 🀄 East Asian document grids
+- 🖼️ Page design: page borders (9 line styles, shadow, from the page edge or the text, first page only…), text and picture watermarks (diagonal or horizontal, semitransparent, washout) that render rotated on screen and in PDF, cover pages (6 designs), drop caps (dropped or in the margin), line numbers and automatic hyphenation (Knuth–Liang patterns for 80 languages, picked from each run's language)
+- 🎨 Document themes: 12 themes, 14 colour schemes, 14 font pairs, 7 effect styles and 7 paragraph-spacing presets, with Set as Default for new documents
 - 📥 Opens .docx, .docm, .dotx and .dotm natively, and .doc, .odt, .rtf, .html and .txt by converting them with [LibreOffice](https://www.libreoffice.org) when it's installed
 - 📤 Exports to PDF exactly as laid out on screen, with real, searchable text in embedded (subsetted) fonts and pictures in their own format (no LibreOffice needed), and to .odt, .doc, .rtf, .html and .txt
 - 💾 Save as document, template or macro-enabled; saving copies every untouched part straight from the original file, still compressed
@@ -112,6 +118,9 @@ We open the test documents in a **reference word processor**, record where every
 - 🔍 Find & replace
 - ➕ Insert tables, pictures, symbols, breaks, dates
 - 🧭 Navigation pane, ruler, zoom, dark page mode
+- 🔷 Objects: text boxes, SmartArt (6 layouts, built from shapes every reader shows), charts (column, bar, line, area, pie, doughnut) with a data sheet, equations typed in LaTeX and stored as Office Math, icons, screenshots, signature lines, Quick Parts (fields, document properties, saved snippets), text from another file, header & footer designs
+- 📌 Arrange: click an object to select it, drag to move, resize from the handles, turn it with the rotation handle; wrap text, 9-place positioning, bring forward/send backward, align, group/ungroup, rotate/flip and a Selection Pane to rename or hide objects
+- 🖌️ Format Painter (double-click to keep it on) and Sort (paragraphs or table rows, as text or numbers)
 
 </td>
 </tr>
@@ -208,6 +217,15 @@ src/
 ├── 🌳 model.rs      editable paragraphs / runs / tables
 ├── 🎨 props.rs      the DOCX formatting cascade, themes, numbering
 ├── 📄 document.rs   load · save · new (modern Normal template)
+├── 🖼️ design.rs     page borders, watermarks, cover pages, drop caps, themes
+├── 📚 references.rs notes, bookmarks, links, fields, TOC, captions, index, authorities
+├── 📖 citations.rs  sources, citations and bibliography (5 styles)
+├── 🔍 review.rs     tracked changes, comments, compare, restrict editing
+├── 🔤 proofing.rs   Hunspell-compatible spelling, thesaurus, accessibility
+├── 🔷 objects.rs    wrapping, position, order, rotation, grouping of drawings
+├── ➕ inserts.rs    text boxes, SmartArt, charts, equations, icons, fields, sort…
+├── 📊 charts.rs     DrawingML charts: read, draw, write
+├── ➗ math.rs       Office Math layout, LaTeX ⇄ OMML
 ├── 🔠 fonts.rs      font index, GDI metrics, GPOS kerning, bundled fonts
 ├── 📐 layout/       pagination · lines · tables · drawings
 ├── 🖌️ render.rs     own rasterizer: what you see = what was measured
@@ -225,14 +243,15 @@ src/
 
 - [ ] 🌍 Complex scripts (Arabic, Hebrew, Indic) via shaping + BiDi
 - [ ] 📋 Rich clipboard (paste with formatting)
-- [ ] 💬 Comments & track-changes UI
 - [ ] 🖨️ Printing
 - [ ] ⚡ Incremental layout for huge documents
 - [ ] 🧮 Table editing (rows, columns, resizing)
-- [ ] 📊 Charts, SmartArt & equations rendering
 - [ ] 🌀 WordArt text warps (arch, wave, circle) and 3D rotation
-- [ ] 📌 Floating shapes & pictures (drag to move, wrap text)
-- [ ] 🇬🇷 Localization, starting with Greek
+- [x] 🇬🇷 Localization, starting with Greek
+- [x] 🖼️ Page & Design: borders, watermarks, cover pages, drop caps, line numbers, hyphenation, themes
+- [x] 📚 References & Review: notes, captions, citations, index, comments, track changes, spelling, compare, protect
+- [x] 🔷 Objects & Arrange: text boxes, positioning, grouping, rotation, icons, charts, SmartArt, equations
+- [ ] ✉️ Mailings & View: envelopes, labels, mail merge, read mode, outline, split view
 
 ---
 

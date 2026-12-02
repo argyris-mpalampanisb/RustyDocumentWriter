@@ -2,6 +2,11 @@
 
 mod backstage;
 mod canvas;
+mod cmds2;
+mod refs_ui;
+mod review_ui;
+mod design_ui;
+mod objects_ui;
 mod icons;
 mod ribbon;
 mod wordart_ui;
@@ -142,7 +147,153 @@ pub enum Cmd {
     WordCount,
     About,
     Unsupported(&'static str),
+    // Objects & Arrange
+    SelectObject(Option<(Vec<usize>, usize)>),
+    EditObject(Vec<usize>, usize),
+    ObjWrap(rusty_document_writer::objects::Wrap),
+    ObjPosition(usize, usize),
+    ObjOrder(rusty_document_writer::objects::Order),
+    ObjAlign(rusty_document_writer::objects::AlignTo),
+    ObjAlignTarget(bool),
+    ObjRotate(f32),
+    ObjRotateTo(f32),
+    ObjFlip(bool),
+    ObjMove(f32, f32),
+    ObjResize(f32, f32),
+    ObjMoveInline(Pos),
+    ObjGroup(bool),
+    ObjDelete,
+    ObjRename(Vec<usize>, usize, String),
+    ObjHide(Vec<usize>, usize, bool),
+    SelectionPane,
+    InsertTextBox,
+    ApplyObjectText(Vec<usize>, usize, String),
+    InsertIcon(char),
+    /// Insert a picture from memory: (bytes, extension, name, width pt, height pt).
+    InsertPictureBytes(Vec<u8>, String, String, f32, f32),
+    SmartArt,
+    ApplySmartArt(Option<(Vec<usize>, usize)>, String, Vec<String>),
+    InsertChart(rusty_document_writer::charts::ChartKind),
+    ApplyChart(Option<(Vec<usize>, usize)>, rusty_document_writer::charts::Chart),
+    Screenshot(bool),
+    InsertProperty(usize),
+    FieldDialog,
+    ApplyField(String),
+    SaveQuickPart,
+    ApplySaveQuickPart(String),
+    InsertQuickPart(String),
+    DeleteQuickPart(String),
+    SignatureLine,
+    ApplySignature(String, String, String),
+    TextFromFile,
+    InsertEquation(Option<String>),
+    ApplyEquation(Option<(Vec<usize>, usize)>, String, bool),
+    HeaderDesign(bool, &'static str),
+    EditHeader(bool),
+    RemoveHeader(bool),
+    /// Format Painter (sticky = double-click).
+    FormatPainter(bool),
+    ApplyPainter,
+    SortDialog,
+    ApplySort(rusty_document_writer::inserts::SortBy, bool, usize, bool),
+    // Page & Design
+    Theme(usize),
+    ThemeColors(usize),
+    ThemeFonts(usize),
+    ThemeEffects(usize),
+    /// Paragraph spacing preset (`None` = the style set's default).
+    ParagraphSpacing(Option<usize>),
+    SetAsDefault,
+    /// Watermark gallery entry.
+    Watermark(Option<usize>),
+    CustomWatermark,
+    ApplyWatermark(Option<rusty_document_writer::design::Watermark>),
+    PageBordersDialog,
+    ApplyPageBorder(Option<rusty_document_writer::design::PageBorder>, rusty_document_writer::design::ApplyTo),
+    LineNumbers(Option<&'static str>),
+    SuppressLineNumbers(bool),
+    Hyphenation(bool),
+    CoverPage(Option<&'static str>),
+    /// Drop cap kind (`drop`, `margin` or none), lines, distance from text (pt).
+    DropCap(Option<&'static str>, u32, f32),
+    DropCapOptions,
+    // References
+    InsertToc(Option<rusty_document_writer::references::TocOptions>),
+    ApplyToc(rusty_document_writer::references::TocOptions),
+    RemoveToc,
+    UpdateTables,
+    AddText(usize),
+    InsertFootnote,
+    InsertEndnote,
+    /// Next/previous (forward?) footnote/endnote (endnote?).
+    NextNote(bool, bool),
+    ShowNotes,
+    InsertCitation(String),
+    NewSource(bool),
+    ManageSources,
+    SaveSource(rusty_document_writer::citations::Source, bool),
+    DeleteSource(String),
+    CitationStyle(usize),
+    InsertBibliography(Option<&'static str>),
+    InsertCaption,
+    ApplyCaption(String, String, bool, bool),
+    TableOfFigures,
+    ApplyTableOfFigures(String),
+    CrossReference,
+    ApplyCrossRef(rusty_document_writer::references::XrefKind, String, rusty_document_writer::references::XrefShow, bool),
+    MarkEntry,
+    ApplyMarkEntry(String, String, bool),
+    InsertIndex,
+    ApplyIndex(usize),
+    MarkCitation,
+    ApplyMarkCitation(String, String, usize),
+    InsertToa,
+    ApplyToa(Option<usize>),
+    Link,
+    ApplyLink(String, rusty_document_writer::references::LinkTarget, bool),
+    RemoveLink,
+    Bookmark,
+    ApplyBookmark(String),
+    DeleteBookmark(String),
+    GoToBookmark(String),
+    GoTo(Pos),
+    // Review
+    Spelling,
+    SpellChange(String, bool),
+    SpellIgnore(bool),
+    SpellAdd(String),
+    Thesaurus,
+    ReplaceWord(String),
+    ReadAloud,
+    Accessibility,
+    SetAltText(Vec<usize>, usize, String),
+    LanguageDialog,
+    ApplyLanguage(String, bool),
+    NewComment,
+    SetCommentText(String, String),
+    DeleteComment(Option<String>),
+    DeleteAllComments,
+    PrevComment,
+    NextComment,
+    GoToComment(String),
+    ToggleComments,
+    TrackChanges(bool),
+    SetMarkup(rusty_document_writer::layout::Markup),
+    ReviewingPane,
+    /// Accept?, how: 0 = and move to next, 1 = this one, 2 = all, 3 = all and stop tracking.
+    Resolve(bool, u8),
+    ResolveOne(rusty_document_writer::review::Revision, bool),
+    NextChange(bool),
+    CompareDialog,
+    ApplyCompare(PathBuf, PathBuf, String),
+    ProtectDialog,
+    ApplyProtection(Option<(String, String)>),
 }
+
+/// A paragraph's spelling results are keyed by (story, path, hash of its text).
+pub type SpellKey = (Story, Vec<usize>, u64);
+/// Where a text position is on screen: (page index, y, x).
+pub type ScreenPos = Option<(usize, f32, f32)>;
 
 struct Snapshot {
     body: Vec<Block>,
@@ -151,6 +302,9 @@ struct Snapshot {
     numbering: rusty_document_writer::props::Numbering,
     numbering_dirty: bool,
     shell: Element,
+    /// Styles, settings and theme parts (shared bytes, so cheap to keep).
+    aux: Vec<(String, std::sync::Arc<Vec<u8>>)>,
+    notes: (rusty_document_writer::document::Notes, rusty_document_writer::document::Notes, rusty_document_writer::document::Comments),
     caret: Pos,
     anchor: Pos,
 }
@@ -220,6 +374,42 @@ pub struct App {
     pub wordart_tiles: Option<Vec<egui::TextureHandle>>,
     /// The open WordArt dialog, if any.
     pub wordart_edit: Option<wordart_ui::WordArtEdit>,
+    /// The open Page & Design dialog, if any.
+    pub design_dlg: Option<design_ui::Dlg>,
+    pub refs_dlg: Option<refs_ui::Dlg>,
+    pub objects_dlg: Option<objects_ui::Dlg>,
+    /// The selected object (body paragraph path, offset; equations: `MATH_OFF + n`).
+    pub sel_obj: Option<(Vec<usize>, usize)>,
+    /// More objects Ctrl+clicked for grouping.
+    pub multi_sel: Vec<(Vec<usize>, usize)>,
+    pub obj_drag: Option<objects_ui::ObjDrag>,
+    pub align_to_page: bool,
+    pub icon_tiles: Option<Vec<(char, egui::TextureHandle)>>,
+    /// Format Painter: (run props, paragraph props, sticky).
+    pub painter: Option<(Option<Element>, Option<Element>, bool)>,
+    pub review_dlg: Option<review_ui::Dlg>,
+    /// How tracked changes are shown, and whether comments are.
+    pub markup: layout::Markup,
+    pub show_comments: bool,
+    /// The pane on the right (Editor, Thesaurus, Accessibility, Reviewing).
+    pub side: Option<review_ui::Side>,
+    pub speller: rusty_document_writer::proofing::Speller,
+    /// Misspellings per paragraph (story, path, text hash).
+    pub spell_cache: HashMap<SpellKey, Vec<(usize, usize)>>,
+    pub editor_issue: Option<rusty_document_writer::proofing::Issue>,
+    pub thesaurus: Option<(String, Option<rusty_document_writer::proofing::Thesaurus>)>,
+    pub thes_word: String,
+    pub a11y: Vec<rusty_document_writer::proofing::A11yIssue>,
+    pub a11y_version: u64,
+    /// The comment being edited in its balloon: (id, text).
+    pub comment_edit: Option<(String, String)>,
+    pub comment_focus: bool,
+    pub comment_cancel: bool,
+    pub anchor_cache: (u64, Vec<(String, Pos, Pos)>),
+    /// The running speech process (Read Aloud).
+    pub tts: Option<std::process::Child>,
+    /// Spelling suggestions for the word under a right-click.
+    pub ctx_issue: Option<(Pos, Pos, String, Vec<String>)>,
     pub backstage: bool,
     pub modified: bool,
     pub desired_x: Option<f32>,
@@ -259,7 +449,7 @@ impl App {
         let mut font_names: Vec<String> = fonts.family_names().iter().map(|f| fonts.display_family(f)).collect();
         font_names.sort();
         font_names.dedup();
-        let doc = Document::new_blank();
+        let doc = design_ui::new_document();
         let caret = edit::start_of_doc(&doc);
         let mut recent: Vec<PathBuf> = Vec::new();
         for p in recent_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default().lines() {
@@ -295,6 +485,36 @@ impl App {
             shape_thumbs: None,
             wordart_tiles: None,
             wordart_edit: None,
+            design_dlg: None,
+            refs_dlg: None,
+            objects_dlg: None,
+            sel_obj: None,
+            multi_sel: Vec::new(),
+            obj_drag: None,
+            align_to_page: false,
+            icon_tiles: None,
+            painter: None,
+            review_dlg: None,
+            markup: layout::Markup::Simple,
+            show_comments: true,
+            side: None,
+            speller: {
+                let mut sp = rusty_document_writer::proofing::Speller::default();
+                sp.custom = cmds2::load_custom_words();
+                sp
+            },
+            spell_cache: HashMap::new(),
+            editor_issue: None,
+            thesaurus: None,
+            thes_word: String::new(),
+            a11y: Vec::new(),
+            a11y_version: u64::MAX,
+            comment_edit: None,
+            comment_focus: false,
+            comment_cancel: false,
+            anchor_cache: (u64::MAX, Vec::new()),
+            tts: None,
+            ctx_issue: None,
             backstage: false,
             modified: false,
             desired_x: None,
@@ -332,7 +552,8 @@ impl App {
         if !self.layout_dirty && self.layout.is_some() {
             return;
         }
-        let opts = LayoutOptions { show_marks: self.show_marks };
+        let opts = LayoutOptions { show_marks: self.show_marks, markup: self.markup, show_comments: self.show_comments };
+        self.doc.author = self.settings.user_name.clone();
         self.layout = Some(layout::layout_document(&self.doc, &self.fonts, &opts));
         self.layout_dirty = false;
         self.layout_version += 1;
@@ -383,6 +604,8 @@ impl App {
             numbering: self.doc.numbering.clone(),
             numbering_dirty: self.doc.numbering_dirty,
             shell: self.doc.shell.clone(),
+            aux: self.doc.aux_state(),
+            notes: (self.doc.footnotes.clone(), self.doc.endnotes.clone(), self.doc.comments.clone()),
             caret: self.caret.clone(),
             anchor: self.anchor.clone(),
         }
@@ -395,6 +618,8 @@ impl App {
         self.doc.numbering = s.numbering;
         self.doc.numbering_dirty = s.numbering_dirty;
         self.doc.shell = s.shell;
+        self.doc.restore_aux(&s.aux);
+        (self.doc.footnotes, self.doc.endnotes, self.doc.comments) = s.notes;
         self.caret = s.caret;
         self.anchor = s.anchor;
         self.invalidate();
@@ -494,6 +719,9 @@ impl App {
         if text.is_empty() {
             return;
         }
+        if self.blocked(None) {
+            return;
+        }
         self.checkpoint("type");
         let rpr = self.current_rpr();
         self.delete_selection();
@@ -506,6 +734,9 @@ impl App {
     }
 
     pub fn enter(&mut self) {
+        if self.blocked(None) {
+            return;
+        }
         self.checkpoint("enter");
         self.delete_selection();
         let p = edit::split_paragraph(&mut self.doc, &self.caret.clone());
@@ -516,6 +747,9 @@ impl App {
     }
 
     pub fn insert_break(&mut self, kind: Option<&str>) {
+        if self.blocked(None) {
+            return;
+        }
         self.checkpoint("break");
         self.delete_selection();
         let rpr = self.current_rpr();
@@ -527,6 +761,9 @@ impl App {
     }
 
     pub fn backspace(&mut self, word: bool) {
+        if self.blocked(None) {
+            return;
+        }
         self.checkpoint("delete");
         if self.has_sel() {
             self.delete_selection();
@@ -547,6 +784,9 @@ impl App {
     }
 
     pub fn delete(&mut self, word: bool) {
+        if self.blocked(None) {
+            return;
+        }
         self.checkpoint("delete");
         if self.has_sel() {
             self.delete_selection();
@@ -622,6 +862,13 @@ impl App {
         edit::format_paras(&mut self.doc, &a, &b, f);
         self.invalidate();
         self.update_toolbar();
+    }
+
+    /// A Page & Design edit of the whole document, as one undo step.
+    fn design_edit(&mut self, f: impl FnOnce(&mut Document)) {
+        self.checkpoint("design");
+        f(&mut self.doc);
+        self.invalidate();
     }
 
     fn section_edit(&mut self, f: &dyn Fn(&mut Element)) {
@@ -737,13 +984,18 @@ impl App {
     // ----------------------------------------------------------------- commands
 
     pub fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
+        if self.blocked(Some(&cmd)) {
+            return;
+        }
+        let Some(cmd) = self.run_refs_review(cmd) else { return };
+        let Some(cmd) = self.run_objects(cmd) else { return };
         match cmd {
             Cmd::New => {
                 if self.modified {
                     self.dialog = Dialog::ConfirmClose { then: Box::new(Cmd::New) };
                     return;
                 }
-                self.doc = Document::new_blank();
+                self.doc = design_ui::new_document();
                 self.after_load();
             }
             Cmd::Open => {
@@ -785,7 +1037,7 @@ impl App {
                     self.dialog = Dialog::ConfirmClose { then: Box::new(Cmd::CloseDoc) };
                     return;
                 }
-                self.doc = Document::new_blank();
+                self.doc = design_ui::new_document();
                 self.after_load();
             }
             Cmd::Undo => self.undo(),
@@ -1167,6 +1419,75 @@ impl App {
                 self.dark_page = !self.dark_page;
                 self.textures.clear();
             }
+            Cmd::Theme(i) => self.design_edit(|d| d.apply_theme(i)),
+            Cmd::ThemeColors(i) => self.design_edit(|d| d.apply_color_scheme(i)),
+            Cmd::ThemeFonts(i) => self.design_edit(|d| d.apply_font_scheme(i)),
+            Cmd::ThemeEffects(i) => self.design_edit(|d| d.apply_effects(i)),
+            Cmd::ParagraphSpacing(p) => {
+                let (b, a, l) = match p.and_then(|i| rusty_document_writer::design::SPACING_PRESETS.get(i)) {
+                    Some(&(_, b, a, l)) => (b, a, l),
+                    None => rusty_document_writer::design::DEFAULT_SPACING,
+                };
+                self.design_edit(|d| d.set_paragraph_spacing(b, a, l));
+            }
+            Cmd::SetAsDefault => self.design_dlg = Some(design_ui::Dlg::SetDefault),
+            Cmd::Watermark(i) => {
+                if let Some(wm) = i.and_then(|i| design_ui::preset_watermark(self, i)) {
+                    let fonts = self.fonts.clone();
+                    self.design_edit(|d| d.set_watermark(Some(&wm), &fonts));
+                }
+            }
+            Cmd::CustomWatermark => self.open_watermark(),
+            Cmd::ApplyWatermark(wm) => {
+                let fonts = self.fonts.clone();
+                self.design_edit(|d| d.set_watermark(wm.as_ref(), &fonts));
+            }
+            Cmd::PageBordersDialog => self.open_page_borders(),
+            Cmd::ApplyPageBorder(b, apply) => {
+                let block = self.caret.path.first().copied().unwrap_or(0);
+                self.design_edit(|d| d.set_page_border(block, b.as_ref(), apply));
+            }
+            Cmd::LineNumbers(mode) => {
+                let block = if self.caret.story == Story::Body { self.caret.path.first().copied().unwrap_or(0) } else { 0 };
+                self.design_edit(|d| d.set_line_numbers(block, mode));
+            }
+            Cmd::SuppressLineNumbers(on) => {
+                self.checkpoint("format");
+                let (a, b) = self.sel();
+                edit::format_paras(&mut self.doc, &a, &b, &|ppr| {
+                    if on {
+                        ppr.set_child(Element::new("w:suppressLineNumbers"), rusty_document_writer::props::PPR_ORDER);
+                    } else {
+                        ppr.remove_child("w:suppressLineNumbers");
+                    }
+                });
+                self.invalidate();
+            }
+            Cmd::Hyphenation(on) => self.design_edit(|d| d.set_auto_hyphenation(on)),
+            Cmd::CoverPage(id) => {
+                self.design_edit(|d| match id {
+                    Some(id) => d.insert_cover_page(id),
+                    None => {
+                        d.remove_cover_page();
+                    }
+                });
+                self.caret = edit::start_of_doc(&self.doc);
+                self.anchor = self.caret.clone();
+                self.scroll_to_caret = true;
+            }
+            Cmd::DropCap(kind, lines, dist) => {
+                if self.caret.story != Story::Body || self.caret.path.len() != 1 {
+                    self.dialog = Dialog::Message(tr("Drop Cap").into(), tr("Drop caps can only be added to paragraphs in the main text.").into());
+                } else {
+                    let idx = self.caret.path[0];
+                    let fonts = self.fonts.clone();
+                    let mut text = idx;
+                    self.design_edit(|d| text = d.set_drop_cap(idx, kind, lines, dist, &fonts));
+                    self.caret = edit::clamp(&self.doc, &Pos::body(vec![text], 0));
+                    self.anchor = self.caret.clone();
+                }
+            }
+            Cmd::DropCapOptions => self.open_drop_cap(),
             Cmd::WordCount => self.dialog = Dialog::WordCount,
             Cmd::About => {
                 self.dialog = Dialog::Message(
@@ -1174,9 +1495,12 @@ impl App {
                     tr("RustyDocumentWriter — an open-source word processor built around faithful DOCX layout.\n\nWritten in Rust. Layout follows the format's real-world rules (GDI line metrics, tab, spacing, widow/orphan and table conventions) and documents round-trip without losing unknown content.").into(),
                 )
             }
+            Cmd::InsertPictureBytes(bytes, ext, name, w, h) => self.insert_picture(bytes, &ext, &name, w, h),
             Cmd::Unsupported(what) => {
                 self.dialog = Dialog::Message(tr("Not available yet").into(), tf("“{}” isn't implemented in this version of RustyDocumentWriter yet. Any existing content of this kind in your documents is preserved when you save.", &[&tr(what)]))
             }
+            // Handled by `run_refs_review`.
+            _ => {}
         }
     }
 
@@ -1266,6 +1590,13 @@ impl eframe::App for App {
         self.poll_job(&ctx);
         self.dialogs(&ctx, &mut cmds);
         wordart_ui::dialog(self, &ctx, &mut cmds);
+        design_ui::dialog(self, &ctx, &mut cmds);
+        refs_ui::dialog(self, &ctx, &mut cmds);
+        objects_ui::dialog(self, &ctx, &mut cmds);
+        review_ui::dialog(self, &ctx, &mut cmds);
+        if review_ui::reading(self) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
 
         for c in cmds {
             self.run(c, &ctx);
