@@ -416,6 +416,22 @@ fn options_page(app: &mut App, ui: &mut Ui) {
         ui.checkbox(&mut s.show_ruler, tr("Show the ruler"));
         ui.checkbox(&mut s.show_nav, tr("Show the navigation pane"));
 
+        section(ui, "Personalize your copy of RustyDocumentWriter");
+        egui::Grid::new("opt-user").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(tr("User name"));
+            ui.add(egui::TextEdit::singleline(&mut s.user_name).desired_width(240.0));
+            ui.end_row();
+            ui.label(tr("Initials"));
+            ui.add(egui::TextEdit::singleline(&mut s.user_initials).desired_width(80.0));
+            ui.end_row();
+        });
+
+        section(ui, "Proofing");
+        ui.checkbox(&mut s.check_spelling, tr("Check spelling as you type"));
+        ui.checkbox(&mut s.check_grammar, tr("Check grammar with spelling"));
+        let langs = rusty_document_writer::proofing::available_languages();
+        ui.label(egui::RichText::new(if langs.is_empty() { tr("No spelling dictionaries were found. Install Hunspell dictionaries (or LibreOffice) to check spelling.").to_string() } else { tf("Spelling dictionaries: {}", &[&langs.join(", ")]) }).small().color(pal().text_dim));
+
         ui.add_space(18.0);
         if ui.button(tr("Restore all defaults")).clicked() {
             // Keep the language: resetting it could switch to one the user can't read.

@@ -5,6 +5,7 @@
 //! * `props`         — the DOCX formatting cascade (styles, themes, numbering)
 //! * `document`      — a loaded DOCX: load / save / new
 //! * `convert`       — other formats (.doc, .odt, .rtf…) via LibreOffice
+//! * `design`        — page borders, line numbers, watermarks, cover pages, drop caps, themes
 //! * `pdf`           — PDF export of the laid-out pages
 //! * `fonts`         — system fonts with GDI-compatible metrics
 //! * `layout`        — faithful DOCX pagination & line layout
@@ -14,17 +15,26 @@
 //! * `texttheme`     — one-click text theme presets (formatting + effects)
 //! * `wordart`       — WordArt text boxes with Word 2010 text effects
 
+pub mod charts;
+pub mod citations;
 pub mod convert;
+pub mod design;
 pub mod document;
 pub mod edit;
 pub mod fonts;
+pub mod inserts;
 pub mod layout;
+pub mod math;
 pub mod model;
+pub mod objects;
 pub mod opc;
 pub mod pagenum;
 pub mod pdf;
+pub mod proofing;
 pub mod props;
+pub mod references;
 pub mod render;
+pub mod review;
 pub mod shapes;
 pub mod template;
 pub mod texttheme;

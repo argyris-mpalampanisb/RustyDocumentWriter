@@ -356,6 +356,8 @@ fn draw_row(row: &RowBox, grid: &Grid, x0: f32, y: f32, following: &[f32], items
             fr.items.retain(|it| match it {
                 Item::Glyphs { y, .. } => *y <= limit + 2.0,
                 Item::Rect { y, .. } | Item::Image { y, .. } | Item::Placeholder { y, .. } => *y < limit,
+                Item::TextArt { .. } => it.text_art_bounds().is_some_and(|b| b.1 < limit),
+                Item::Path { pts, .. } => pts.iter().all(|p| p.1 <= limit + 0.5),
             });
         }
         items.extend(fr.items);

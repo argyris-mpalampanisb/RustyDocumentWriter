@@ -18,6 +18,137 @@ pub struct HeaderFooter {
     pub dirty: bool,
 }
 
+/// One footnote or endnote. Separator notes (`w:type` set) are kept raw.
+#[derive(Clone, Debug)]
+pub struct Note {
+    pub id: String,
+    pub blocks: Vec<Block>,
+    /// The whole `w:footnote`/`w:endnote` element for special notes (separators),
+    /// or the element's shell (attributes only) for normal ones.
+    pub shell: Element,
+    pub special: bool,
+}
+
+/// The footnotes or endnotes part.
+#[derive(Clone, Debug, Default)]
+pub struct Notes {
+    pub part: Option<String>,
+    pub root: Option<Element>,
+    pub decl: Option<String>,
+    pub notes: Vec<Note>,
+    pub dirty: bool,
+}
+
+impl Notes {
+    fn parse(part: String, doc: xml::Document) -> Notes {
+        let mut root = doc.root;
+        let mut notes = Vec::new();
+        for e in root.elements() {
+            if !matches!(e.local(), "footnote" | "endnote") {
+                continue;
+            }
+            let special = e.attr("w:type").is_some_and(|t| t != "normal");
+            let mut shell = e.clone();
+            if !special {
+                shell.children.clear();
+            }
+            notes.push(Note { id: e.attr("w:id").unwrap_or("").to_string(), blocks: if special { Vec::new() } else { model::parse_blocks(e) }, shell, special });
+        }
+        root.children.retain(|n| !matches!(n, Node::Element(e) if matches!(e.local(), "footnote" | "endnote")));
+        Notes { part: Some(part), root: Some(root), decl: doc.decl, notes, dirty: false }
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Note> {
+        self.notes.iter().find(|n| n.id == id && !n.special)
+    }
+
+    pub fn get_mut(&mut self, id: &str) -> Option<&mut Note> {
+        self.notes.iter_mut().find(|n| n.id == id && !n.special)
+    }
+
+    fn to_xml(&self) -> Element {
+        let mut root = self.root.clone().unwrap_or_else(|| Element::new("w:footnotes"));
+        for n in &self.notes {
+            if n.special {
+                root.children.push(Node::Element(n.shell.clone()));
+            } else {
+                let mut e = n.shell.clone();
+                model::blocks_to_xml(&n.blocks, &mut e);
+                if e.children.is_empty() {
+                    e.children.push(Node::Element(Element::new("w:p")));
+                }
+                root.children.push(Node::Element(e));
+            }
+        }
+        root
+    }
+}
+
+/// One comment (`w:comment`).
+#[derive(Clone, Debug)]
+pub struct Comment {
+    pub id: String,
+    pub author: String,
+    pub initials: String,
+    pub date: String,
+    pub blocks: Vec<Block>,
+    /// The element's attributes (kept as written).
+    pub shell: Element,
+}
+
+impl Comment {
+    /// The comment's text (paragraphs joined by newlines).
+    pub fn text(&self) -> String {
+        self.blocks.iter().filter_map(|b| if let Block::Paragraph(p) = b { Some(p.plain_text().replace('\u{FFFC}', "")) } else { None }).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// The comments part.
+#[derive(Clone, Debug, Default)]
+pub struct Comments {
+    pub part: Option<String>,
+    pub root: Option<Element>,
+    pub decl: Option<String>,
+    pub items: Vec<Comment>,
+    pub dirty: bool,
+}
+
+impl Comments {
+    fn parse(part: String, doc: xml::Document) -> Comments {
+        let mut root = doc.root;
+        let items = root
+            .children_named("w:comment")
+            .map(|e| {
+                let mut shell = e.clone();
+                shell.children.clear();
+                Comment {
+                    id: e.attr("w:id").unwrap_or("").to_string(),
+                    author: e.attr("w:author").unwrap_or("").to_string(),
+                    initials: e.attr("w:initials").unwrap_or("").to_string(),
+                    date: e.attr("w:date").unwrap_or("").to_string(),
+                    blocks: model::parse_blocks(e),
+                    shell,
+                }
+            })
+            .collect();
+        root.children.retain(|n| !matches!(n, Node::Element(e) if e.name == "w:comment"));
+        Comments { part: Some(part), root: Some(root), decl: doc.decl, items, dirty: false }
+    }
+
+    pub fn to_xml(&self) -> Element {
+        let mut root = self.root.clone().unwrap_or_else(|| Element::new("w:comments"));
+        for c in &self.items {
+            let mut e = c.shell.clone();
+            model::blocks_to_xml(&c.blocks, &mut e);
+            if e.children.is_empty() {
+                e.children.push(Node::Element(Element::new("w:p")));
+            }
+            root.children.push(Node::Element(e));
+        }
+        root
+    }
+}
+
 #[derive(Clone)]
 pub struct Document {
     pub package: Package,
@@ -37,11 +168,35 @@ pub struct Document {
     /// rId (in main part) → header/footer.
     pub header_footers: HashMap<String, HeaderFooter>,
     pub images: HashMap<String, Arc<Vec<u8>>>,
+    pub footnotes: Notes,
+    pub endnotes: Notes,
+    pub comments: Comments,
+    /// Author recorded on tracked changes and comments.
+    pub author: String,
+    /// Next free annotation id (`w:id` of revisions, comments, bookmarks); 0 = not computed yet.
+    pub next_id: u32,
     pub path: Option<PathBuf>,
     /// Name to show (and suggest when saving) for a document that has no path
     /// yet, e.g. one imported from a .doc.
     pub name_hint: Option<String>,
     pub warnings: Vec<String>,
+}
+
+/// The current UTC time as `YYYY-MM-DDThh:mm:ssZ`.
+pub fn now_iso() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
 impl Document {
@@ -118,6 +273,9 @@ impl Document {
         let mut settings = Settings::default();
         let mut header_footers = HashMap::new();
         let mut images = HashMap::new();
+        let mut footnotes = Notes::default();
+        let mut comments = Comments::default();
+        let mut endnotes = Notes::default();
 
         let load_rels = |part: &str, rels: &[opc::Relationship], rel_targets: &mut HashMap<(String, String), (String, bool)>| {
             for r in rels {
@@ -151,6 +309,33 @@ impl Document {
                 "settings" => {
                     if let Some(x) = package.get_xml(&target) {
                         settings = Settings::parse(&x.root);
+                    }
+                }
+                "comments" => {
+                    if let Some(x) = package.get_xml(&target) {
+                        comments = Comments::parse(target.clone(), x);
+                        let crels = package.rels(&target);
+                        load_rels(&target, &crels, &mut rel_targets);
+                    }
+                }
+                "footnotes" | "endnotes" => {
+                    if let Some(x) = package.get_xml(&target) {
+                        let n = Notes::parse(target.clone(), x);
+                        let nrels = package.rels(&target);
+                        load_rels(&target, &nrels, &mut rel_targets);
+                        for hr in &nrels {
+                            if hr.rel_type == opc::REL_IMAGE && !hr.external {
+                                let p = Package::resolve_target(&target, &hr.target);
+                                if let Some(b) = package.get_shared(&p) {
+                                    images.insert(p, b);
+                                }
+                            }
+                        }
+                        if t == "footnotes" {
+                            footnotes = n;
+                        } else {
+                            endnotes = n;
+                        }
                     }
                 }
                 "header" | "footer" => {
@@ -201,6 +386,11 @@ impl Document {
             rel_targets,
             header_footers,
             images,
+            footnotes,
+            endnotes,
+            comments,
+            author: "Author".into(),
+            next_id: 0,
             path: None,
             name_hint: None,
             warnings,
@@ -221,6 +411,15 @@ impl Document {
             return None;
         }
         self.images.get(t).map(|b| (t.clone(), b.clone()))
+    }
+
+    /// The part (or URL) relationship `rid` of `source_part` points to.
+    pub fn rel_target(&self, source_part: &str, rid: &str) -> Option<String> {
+        if let Some((t, _)) = self.rel_targets.get(&(source_part.to_string(), rid.to_string())) {
+            return Some(t.clone());
+        }
+        let part = if source_part.is_empty() { self.main_part.clone() } else { source_part.to_string() };
+        self.package.rels(&part).into_iter().find(|r| r.id == rid).map(|r| if r.external { r.target } else { Package::resolve_target(&part, &r.target) })
     }
 
     pub fn hyperlink_target(&self, source_part: &str, rid: &str) -> Option<String> {
@@ -253,6 +452,19 @@ impl Document {
                 pkg.set(&hf.part, xml::serialize_document(&r, hf.decl.as_deref()));
             }
         }
+        for notes in [&self.footnotes, &self.endnotes] {
+            if notes.dirty
+                && let Some(part) = &notes.part
+            {
+                pkg.set(part, xml::serialize_document(&notes.to_xml(), notes.decl.as_deref()));
+            }
+        }
+        if self.comments.dirty
+            && let Some(part) = &self.comments.part
+        {
+            pkg.set(part, xml::serialize_document(&self.comments.to_xml(), self.comments.decl.as_deref()));
+            crate::review::prune_comment_extensions(&mut pkg, &self.main_part, &self.comments);
+        }
         if self.numbering_dirty {
             if let Some(root) = &self.numbering.root {
                 let path = self.numbering_part().unwrap_or_else(|| "word/numbering.xml".to_string());
@@ -283,6 +495,9 @@ impl Document {
             hf.dirty = false;
         }
         self.numbering_dirty = false;
+        self.footnotes.dirty = false;
+        self.comments.dirty = false;
+        self.endnotes.dirty = false;
         self.path = Some(path.to_path_buf());
         Ok(())
     }
@@ -331,6 +546,130 @@ impl Document {
         self.numbering = Numbering::parse(&root);
         self.numbering_dirty = true;
         next_num.to_string()
+    }
+
+    /// A notes part parsed from XML (used when creating one).
+    pub(crate) fn notes_from(part: String, doc: xml::Document) -> Notes {
+        Notes::parse(part, doc)
+    }
+
+    /// A fresh annotation id, unique among the document's revisions, comments and bookmarks.
+    pub fn new_id(&mut self) -> u32 {
+        if self.next_id == 0 {
+            let mut max = 0u32;
+            let mut scan = |bytes: &[u8]| {
+                let needle = b" w:id=\"";
+                let mut i = 0;
+                while let Some(k) = bytes[i..].windows(needle.len()).position(|w| w == needle) {
+                    let start = i + k + needle.len();
+                    let digits: String = bytes[start..].iter().take_while(|b| b.is_ascii_digit()).map(|&b| b as char).collect();
+                    if let Ok(v) = digits.parse::<u32>() {
+                        max = max.max(v);
+                    }
+                    i = start;
+                }
+            };
+            let mut body = Element::new("w:body");
+            model::blocks_to_xml(&self.body, &mut body);
+            scan(body.to_xml().as_bytes());
+            for p in self.package.parts.iter().filter(|p| p.name.starts_with("word/") && p.name.ends_with(".xml")) {
+                scan(&p.data);
+            }
+            self.next_id = max + 1;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// A `w:ins`/`w:del` (or other revision) element for the current author and time.
+    pub fn revision(&mut self, name: &str) -> Element {
+        let id = self.new_id();
+        Element::new(name).with_attr("w:id", id.to_string()).with_attr("w:author", self.author.as_str()).with_attr("w:date", now_iso())
+    }
+
+    /// Path of the part the main document links to with relationship type `rel`.
+    pub fn related_part(&self, rel: &str) -> Option<String> {
+        self.package.rels(&self.main_part).into_iter().find(|r| r.rel_type == rel && !r.external).map(|r| Package::resolve_target(&self.main_part, &r.target))
+    }
+
+    /// The XML root of a related part (`opc::REL_STYLES`, `REL_SETTINGS`, `REL_THEME`), or the
+    /// built-in template's copy when the document has none.
+    pub fn aux_root(&self, rel: &str) -> Element {
+        if let Some(x) = self.related_part(rel).and_then(|p| self.package.get_xml(&p)) {
+            return x.root;
+        }
+        let src = match rel {
+            opc::REL_STYLES => crate::template::STYLES_XML,
+            opc::REL_THEME => crate::template::THEME_XML,
+            _ => crate::template::SETTINGS_XML,
+        };
+        xml::parse_str(src).unwrap().root
+    }
+
+    /// Write a styles, settings or theme part (creating it if the document has none)
+    /// and re-parse the model it feeds.
+    pub fn set_aux_root(&mut self, rel: &str, root: &Element) {
+        let path = match self.related_part(rel) {
+            Some(p) => p,
+            None => {
+                let (path, target, ct) = match rel {
+                    opc::REL_STYLES => ("word/styles.xml", "styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"),
+                    opc::REL_THEME => ("word/theme/theme1.xml", "theme/theme1.xml", "application/vnd.openxmlformats-officedocument.theme+xml"),
+                    _ => ("word/settings.xml", "settings.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"),
+                };
+                self.package.ensure_override_content_type(path, ct);
+                let main = self.main_part.clone();
+                let rid = self.package.add_rel(&main, rel, target, false);
+                self.rel_targets.insert((main, rid), (path.to_string(), false));
+                path.to_string()
+            }
+        };
+        let decl = self.package.get_xml(&path).and_then(|d| d.decl);
+        self.package.set(&path, xml::serialize_document(root, decl.as_deref()));
+        self.reparse_aux();
+    }
+
+    /// Bytes of the styles, settings and theme parts, for undo.
+    pub fn aux_state(&self) -> Vec<(String, Arc<Vec<u8>>)> {
+        let mut v: Vec<(String, Arc<Vec<u8>>)> = [opc::REL_STYLES, opc::REL_SETTINGS, opc::REL_THEME]
+            .iter()
+            .filter_map(|r| self.related_part(r))
+            .filter_map(|p| self.package.get_shared(&p).map(|b| (p, b)))
+            .collect();
+        // Citation sources live in a custom XML part.
+        v.extend(self.package.parts.iter().filter(|p| p.name.starts_with("customXml/item") && !p.name.contains("Props")).map(|p| (p.name.clone(), p.data.clone())));
+        v
+    }
+
+    /// Put back parts saved by [`aux_state`](Self::aux_state); re-parses only when something changed.
+    pub fn restore_aux(&mut self, state: &[(String, Arc<Vec<u8>>)]) {
+        let mut changed = false;
+        for (path, bytes) in state {
+            let same = self.package.get_shared(path).is_some_and(|b| Arc::ptr_eq(&b, bytes) || *b == **bytes);
+            if !same {
+                self.package.set(path, bytes.to_vec());
+                changed = true;
+            }
+        }
+        if changed {
+            self.reparse_aux();
+        }
+    }
+
+    /// Rebuild `styles`, `settings` and `theme` from the package.
+    pub fn reparse_aux(&mut self) {
+        if let Some(x) = self.related_part(opc::REL_STYLES).and_then(|p| self.package.get_xml(&p)) {
+            self.styles = Styles::parse(&x.root);
+        }
+        if let Some(x) = self.related_part(opc::REL_SETTINGS).and_then(|p| self.package.get_xml(&p)) {
+            self.settings = Settings::parse(&x.root);
+        }
+        let theme = self.related_part(opc::REL_THEME).and_then(|p| self.package.get_xml(&p)).map(|x| Theme::parse(&x.root));
+        self.theme = match theme {
+            Some(t) if !t.minor_latin.is_empty() => t,
+            _ => Theme::parse(&xml::parse_str(crate::template::THEME_XML).unwrap().root),
+        };
     }
 
     /// Add an image part referenced from the main document; returns rId.

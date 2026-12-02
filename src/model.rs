@@ -206,6 +206,10 @@ fn parse_inline(c: &Element) -> Inline {
         // Choose a branch we can display, keep the whole thing for writing.
         return Inline::Other(c.clone());
     }
+    if crate::math::is_math(c) {
+        // An equation is one caret position, held in a run of its own (written back bare).
+        return Inline::Run(Run { rpr: None, items: vec![RunItem::Other(c.clone())], attrs: Vec::new() });
+    }
     Inline::Other(c.clone())
 }
 
@@ -349,30 +353,52 @@ pub fn paragraph_to_xml(p: &Paragraph) -> Element {
         }
     }
     for i in &p.inlines {
-        e.children.push(Node::Element(inline_to_xml(i)));
+        inline_to_xml(i, &mut e.children);
     }
     e
 }
 
-fn inline_to_xml(i: &Inline) -> Element {
+fn inline_to_xml(i: &Inline, out: &mut Vec<Node>) {
     match i {
-        Inline::Run(r) => run_to_xml(r),
+        Inline::Run(r) => {
+            // Equations sit between runs: split the run around them.
+            if !r.items.iter().any(|it| matches!(it, RunItem::Other(e) if crate::math::is_math(e))) {
+                out.push(Node::Element(run_to_xml(r)));
+                return;
+            }
+            let mut seg: Vec<RunItem> = Vec::new();
+            let flush = |seg: &mut Vec<RunItem>, out: &mut Vec<Node>| {
+                if !seg.is_empty() {
+                    out.push(Node::Element(run_to_xml(&Run { rpr: r.rpr.clone(), items: std::mem::take(seg), attrs: r.attrs.clone() })));
+                }
+            };
+            for it in &r.items {
+                match it {
+                    RunItem::Other(e) if crate::math::is_math(e) => {
+                        flush(&mut seg, out);
+                        out.push(Node::Element(e.clone()));
+                    }
+                    _ => seg.push(it.clone()),
+                }
+            }
+            flush(&mut seg, out);
+        }
         Inline::Container { shell, children } => {
             let mut e = shell.clone();
             if shell.name == "w:sdt" {
                 let mut c = Element::new("w:sdtContent");
                 for ch in children {
-                    c.children.push(Node::Element(inline_to_xml(ch)));
+                    inline_to_xml(ch, &mut c.children);
                 }
                 e.children.push(Node::Element(c));
             } else {
                 for ch in children {
-                    e.children.push(Node::Element(inline_to_xml(ch)));
+                    inline_to_xml(ch, &mut e.children);
                 }
             }
-            e
+            out.push(Node::Element(e));
         }
-        Inline::Other(e) => e.clone(),
+        Inline::Other(e) => out.push(Node::Element(e.clone())),
     }
 }
 
@@ -672,7 +698,7 @@ impl Paragraph {
             });
             if let Some(mut p) = last {
                 let i = p.pop().unwrap();
-                return (p, i + 1);
+                return self.step_out(p, i + 1);
             }
             return (Vec::new(), self.inlines.len());
         }
@@ -717,6 +743,20 @@ impl Paragraph {
         if text.is_empty() {
             return;
         }
+        // Right after a field's result: the text goes after the field, not into its
+        // cached result (which an update would replace).
+        if let Some((path, ii, off)) = self.locate(pos, true) {
+            let at_end = self.run_at_path_mut(&path).is_some_and(|r| r.items.get(ii).is_some_and(|it| matches!(it, RunItem::Text(t) if t.chars().count() == off)) && ii + 1 == r.items.len());
+            if at_end
+                && let Some(end) = self.field_end_after(&path) {
+                    let run = Run { rpr, items: vec![RunItem::Text(text.to_string())], attrs: Vec::new() };
+                    let (cpath, i) = self.step_out(end[..end.len() - 1].to_vec(), *end.last().unwrap() + 1);
+                    if let Some(c) = self.inlines_at_mut(&cpath) {
+                        c.insert(i.min(c.len()), Inline::Run(run));
+                    }
+                    return;
+                }
+        }
         // Fast path: append into the existing text item if formatting matches.
         if let Some((path, ii, off)) = self.locate(pos, true) {
             let run = self.run_at_path_mut(&path).unwrap();
@@ -732,6 +772,110 @@ impl Paragraph {
         let run = Run { rpr, items: vec![RunItem::Text(text.to_string())], attrs: Vec::new() };
         let c = self.inlines_at_mut(&cpath).unwrap();
         c.insert(idx.min(c.len()), Inline::Run(run));
+    }
+
+    /// An insertion point at the very end of a link, content control or simple field
+    /// moves out of it, so new text follows it instead of joining it.
+    fn step_out(&self, mut cpath: Vec<usize>, mut idx: usize) -> (Vec<usize>, usize) {
+        while let Some(&last) = cpath.last() {
+            let parent = &cpath[..cpath.len() - 1];
+            let Some(container) = self.inlines_at(parent).and_then(|c| c.get(last)) else { break };
+            let Inline::Container { shell, children } = container else { break };
+            let tail_visible = children[idx.min(children.len())..].iter().any(|c| match c {
+                Inline::Run(r) => r.items.iter().any(|i| item_len(i) > 0),
+                Inline::Container { children, .. } => children_len(children) > 0,
+                Inline::Other(_) => false,
+            });
+            if tail_visible || !matches!(shell.name.as_str(), "w:hyperlink" | "w:sdt" | "w:fldSimple") {
+                break;
+            }
+            cpath.pop();
+            idx = last + 1;
+        }
+        (cpath, idx)
+    }
+
+    fn inlines_at(&self, container_path: &[usize]) -> Option<&Vec<Inline>> {
+        let mut items = &self.inlines;
+        for &i in container_path {
+            match items.get(i)? {
+                Inline::Container { children, .. } => items = children,
+                _ => return None,
+            }
+        }
+        Some(items)
+    }
+
+    /// If the run at `path` is the last visible part of a field's result, the path of the
+    /// run holding that field's end mark.
+    fn field_end_after(&self, path: &RunPath) -> Option<RunPath> {
+        let mut depth_in_result: Vec<bool> = Vec::new();
+        let mut seen = false;
+        let mut result: Option<Option<RunPath>> = None;
+        self.visit_runs(&mut |p, r, del| {
+            if result.is_some() || del {
+                return;
+            }
+            if seen {
+                for it in &r.items {
+                    match it {
+                        RunItem::FldChar { kind, .. } if kind == "end" => {
+                            result = Some(Some(p.clone()));
+                            return;
+                        }
+                        RunItem::FldChar { .. } => {
+                            result = Some(None);
+                            return;
+                        }
+                        i if item_len(i) > 0 => {
+                            result = Some(None);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                return;
+            }
+            if p == path {
+                if !depth_in_result.last().copied().unwrap_or(false) {
+                    result = Some(None);
+                }
+                seen = true;
+                return;
+            }
+            for it in &r.items {
+                if let RunItem::FldChar { kind, .. } = it {
+                    match kind.as_str() {
+                        "begin" => depth_in_result.push(false),
+                        "separate" => {
+                            if let Some(t) = depth_in_result.last_mut() {
+                                *t = true;
+                            }
+                        }
+                        "end" => {
+                            depth_in_result.pop();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+        result.flatten()
+    }
+
+    /// Insert an inline (a mark such as `w:bookmarkStart`, a run or a container) at `pos`.
+    pub fn insert_inline(&mut self, pos: usize, inline: Inline) {
+        let (cpath, idx) = self.split_at(pos);
+        let c = self.inlines_at_mut(&cpath).unwrap();
+        c.insert(idx.min(c.len()), inline);
+    }
+
+    /// Insert several inlines, in order, at `pos`.
+    pub fn insert_inlines(&mut self, pos: usize, inlines: Vec<Inline>) {
+        let (cpath, idx) = self.split_at(pos);
+        let c = self.inlines_at_mut(&cpath).unwrap();
+        let idx = idx.min(c.len());
+        c.splice(idx..idx, inlines);
     }
 
     pub fn insert_item(&mut self, pos: usize, item: RunItem, rpr: Option<Element>) {
@@ -786,6 +930,89 @@ impl Paragraph {
         }
         rec(&mut self.inlines, a, b, &mut acc);
         self.cleanup();
+    }
+
+    /// Tracked insertion: wrap the visible content in [a, b) in `shell` (a `w:ins`),
+    /// except what is already inside an insertion.
+    pub fn wrap_inserted(&mut self, a: usize, b: usize, shell: &Element) {
+        if a >= b {
+            return;
+        }
+        self.split_at(a);
+        self.split_at(b);
+        fn rec(items: &mut [Inline], a: usize, b: usize, acc: &mut usize, shell: &Element) {
+            for it in items.iter_mut() {
+                match it {
+                    Inline::Run(r) => {
+                        let len: usize = r.items.iter().map(item_len).sum();
+                        let s = *acc;
+                        *acc += len;
+                        if len > 0 && s >= a && s + len <= b {
+                            let run = std::mem::take(r);
+                            *it = Inline::Container { shell: shell.clone(), children: vec![Inline::Run(run)] };
+                        }
+                    }
+                    Inline::Container { shell: sh, children } => {
+                        if sh.name == "w:del" || sh.name == "w:moveFrom" {
+                            continue;
+                        }
+                        if sh.name == "w:ins" || sh.name == "w:moveTo" {
+                            *acc += children_len(children);
+                            continue;
+                        }
+                        rec(children, a, b, acc, shell);
+                    }
+                    Inline::Other(_) => {}
+                }
+            }
+        }
+        rec(&mut self.inlines, a, b, &mut 0, shell);
+        merge_revisions(&mut self.inlines);
+    }
+
+    /// Tracked deletion of the visible content in [a, b): text that was itself a tracked
+    /// insertion goes away; the rest is wrapped in `shell` (a `w:del`) as `w:delText`.
+    pub fn mark_deleted(&mut self, a: usize, b: usize, shell: &Element) {
+        if a >= b {
+            return;
+        }
+        self.split_at(a);
+        self.split_at(b);
+        fn rec(items: &mut [Inline], a: usize, b: usize, acc: &mut usize, shell: &Element, in_ins: bool) {
+            for it in items.iter_mut() {
+                match it {
+                    Inline::Run(r) => {
+                        let len: usize = r.items.iter().map(item_len).sum();
+                        let s = *acc;
+                        *acc += len;
+                        if len > 0 && s >= a && s + len <= b {
+                            if in_ins {
+                                r.items.clear();
+                            } else {
+                                let mut run = std::mem::take(r);
+                                for i in run.items.iter_mut() {
+                                    if let RunItem::Text(t) = i {
+                                        *i = RunItem::DelText(std::mem::take(t));
+                                    }
+                                }
+                                *it = Inline::Container { shell: shell.clone(), children: vec![Inline::Run(run)] };
+                            }
+                        }
+                    }
+                    Inline::Container { shell: sh, children } => {
+                        if sh.name == "w:del" || sh.name == "w:moveFrom" {
+                            continue;
+                        }
+                        let ins = in_ins || sh.name == "w:ins" || sh.name == "w:moveTo";
+                        rec(children, a, b, acc, shell, ins);
+                    }
+                    Inline::Other(_) => {}
+                }
+            }
+        }
+        rec(&mut self.inlines, a, b, &mut 0, shell, false);
+        self.cleanup();
+        merge_revisions(&mut self.inlines);
     }
 
     /// Remove empty runs and empty containers (except those carrying meaning).
@@ -913,6 +1140,38 @@ impl Paragraph {
     }
 }
 
+/// Visible length of inline content.
+pub fn children_len(items: &[Inline]) -> usize {
+    items
+        .iter()
+        .map(|i| match i {
+            Inline::Run(r) => r.items.iter().map(item_len).sum(),
+            Inline::Container { shell, children } if shell.name != "w:del" && shell.name != "w:moveFrom" => children_len(children),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Join neighbouring `w:ins`/`w:del` containers of the same author.
+pub fn merge_revisions(items: &mut Vec<Inline>) {
+    let mut out: Vec<Inline> = Vec::with_capacity(items.len());
+    for it in std::mem::take(items) {
+        if let (Some(Inline::Container { shell: ps, children: pc }), Inline::Container { shell, children }) = (out.last_mut(), &it)
+            && ps.name == shell.name && matches!(shell.name.as_str(), "w:ins" | "w:del") && ps.attr("w:author") == shell.attr("w:author") {
+                pc.extend(children.iter().cloned());
+                continue;
+            }
+        out.push(it);
+    }
+    for it in out.iter_mut() {
+        if let Inline::Container { shell, children } = it
+            && !matches!(shell.name.as_str(), "w:ins" | "w:del") {
+                merge_revisions(children);
+            }
+    }
+    *items = out;
+}
+
 pub fn item_len(it: &RunItem) -> usize {
     match it {
         RunItem::Text(t) => t.chars().count(),
@@ -925,7 +1184,7 @@ pub fn item_len(it: &RunItem) -> usize {
         | RunItem::Sym { .. }
         | RunItem::Drawing(_) => 1,
         RunItem::Other(e) => {
-            if e.name == "mc:AlternateContent" && e.find_local("drawing").is_some() {
+            if (e.name == "mc:AlternateContent" && e.find_local("drawing").is_some()) || e.name == "w:footnoteReference" || e.name == "w:endnoteReference" || crate::math::is_math(e) {
                 1
             } else {
                 0

@@ -261,9 +261,37 @@ mod vector {
                             s.draw_path(&p);
                         }
                     }
-                    Item::Image { key, data, x, y, w, h, crop } => {
+                    Item::Path { pts, closed, fill: f, stroke } => {
+                        let mut pb = PathBuilder::new();
+                        for (k, p) in pts.iter().enumerate() {
+                            if k == 0 {
+                                pb.move_to(p.0, p.1);
+                            } else {
+                                pb.line_to(p.0, p.1);
+                            }
+                        }
+                        if *closed {
+                            pb.close();
+                        }
+                        let Some(path) = pb.finish() else { continue };
+                        s.set_fill(if *closed { f.map(fill) } else { None });
+                        s.set_stroke(stroke.map(|(c, w)| Stroke { paint: paint(c), width: w.max(0.1), line_join: LineJoin::Round, ..Default::default() }));
+                        s.draw_path(&path);
+                        s.set_stroke(None);
+                    }
+                    Item::Image { key, data, x, y, w, h, crop, rot, flip } => {
                         let img = images.entry(key.clone()).or_insert_with(|| image(data)).clone();
                         let Some(img) = img else { continue };
+                        // Rotation and flips about the picture's centre.
+                        let turned = *rot != 0.0 || flip.0 || flip.1;
+                        if turned {
+                            let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+                            let (sn, cs) = rot.to_radians().sin_cos();
+                            let (fx, fy) = (if flip.0 { -1.0 } else { 1.0 }, if flip.1 { -1.0 } else { 1.0 });
+                            // T(c) · R · F · T(-c)
+                            let (a, b, c, d) = (cs * fx, sn * fx, -sn * fy, cs * fy);
+                            s.push_transform(&Transform::from_row(a, b, c, d, cx - a * cx - c * cy, cy - b * cx - d * cy));
+                        }
                         // crop = [left, top, right, bottom] fractions cut off the picture.
                         let fw = w / (1.0 - crop[0] - crop[2]).max(0.01);
                         let fh = h / (1.0 - crop[1] - crop[3]).max(0.01);
@@ -273,6 +301,9 @@ mod vector {
                         s.draw_image(img, size);
                         s.pop();
                         s.pop();
+                        if turned {
+                            s.pop();
+                        }
                     }
                     Item::Placeholder { x, y, w, h, .. } => {
                         if let Some(p) = rect_path(*x, *y, *w, *h) {
@@ -280,6 +311,39 @@ mod vector {
                             s.set_stroke(Some(Stroke { paint: paint(Color(0xA6, 0xA6, 0xA6)), width: 0.75, ..Default::default() }));
                             s.draw_path(&p);
                         }
+                    }
+                    Item::TextArt { font, size, color, alpha, glyphs, chars, m } => {
+                        let embedded = fonts
+                            .entry(font.id)
+                            .or_insert_with(|| {
+                                let (data, index) = font.file();
+                                Font::new(Data::from(data), index)
+                            })
+                            .clone();
+                        let Some(kf) = embedded else { continue };
+                        let text: String = chars.iter().collect();
+                        let mut b = 0;
+                        let run: Vec<KrillaGlyph> = glyphs
+                            .iter()
+                            .enumerate()
+                            .map(|(i, (gid, x))| {
+                                let len = chars.get(i).map(|c| c.len_utf8()).unwrap_or(0);
+                                let range = b..b + len;
+                                b += len;
+                                let adv = match glyphs.get(i + 1) {
+                                    Some((_, nx)) => nx - x,
+                                    None => chars.get(i).map(|c| font.advance(*c, *size)).unwrap_or(0.0),
+                                };
+                                KrillaGlyph { glyph_id: GlyphId::new(gid.0 as u32), text_range: range, x_advance: adv / size, x_offset: 0.0, y_offset: 0.0, y_advance: 0.0, location: None }
+                            })
+                            .collect();
+                        s.push_transform(&Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5]));
+                        s.push_opacity(krilla::num::NormalizedF32::new(alpha.clamp(0.0, 1.0)).unwrap_or(krilla::num::NormalizedF32::ONE));
+                        s.set_fill(Some(fill(*color)));
+                        s.set_stroke(None);
+                        s.draw_glyphs(Point::from_xy(glyphs.first().map(|g| g.1).unwrap_or(0.0), 0.0), &run, kf, &text, *size, false);
+                        s.pop();
+                        s.pop();
                     }
                     Item::Glyphs { font, size, color, y, glyphs, chars, synth_bold, synth_italic, scale_x, fx } => {
                         if glyphs.is_empty() {

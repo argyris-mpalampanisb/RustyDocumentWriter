@@ -54,7 +54,7 @@ fn main() {
     }
     eprintln!("parsed in {:?}", t1.elapsed());
     let t2 = std::time::Instant::now();
-    let layout = layout_document(&doc, &fonts, &LayoutOptions { show_marks: marks });
+    let layout = layout_document(&doc, &fonts, &LayoutOptions { show_marks: marks, ..Default::default() });
     eprintln!("layout: {} pages in {:?}", layout.pages.len(), t2.elapsed());
     if lines_mode {
         let mut counts: std::collections::BTreeMap<Vec<usize>, usize> = Default::default();

@@ -33,7 +33,14 @@ pub fn blocks_mut<'a>(doc: &'a mut Document, story: &Story) -> Option<&'a mut Ve
             h.dirty = true;
             &mut h.blocks
         }),
-        Story::Footnote(_) => None,
+        Story::Footnote(id) => {
+            doc.footnotes.dirty = true;
+            doc.footnotes.get_mut(id).map(|n| &mut n.blocks)
+        }
+        Story::Endnote(id) => {
+            doc.endnotes.dirty = true;
+            doc.endnotes.get_mut(id).map(|n| &mut n.blocks)
+        }
     }
 }
 
@@ -41,7 +48,8 @@ pub fn blocks_ref<'a>(doc: &'a Document, story: &Story) -> Option<&'a Vec<Block>
     match story {
         Story::Body => Some(&doc.body),
         Story::HeaderFooter(rid) => doc.header_footers.get(rid).map(|h| &h.blocks),
-        Story::Footnote(_) => None,
+        Story::Footnote(id) => doc.footnotes.get(id).map(|n| &n.blocks),
+        Story::Endnote(id) => doc.endnotes.get(id).map(|n| &n.blocks),
     }
 }
 
@@ -210,14 +218,23 @@ pub fn insert_text(doc: &mut Document, pos: &Pos, text: &str, rpr: Option<Elemen
         while let Some(seg) = segs.next() {
             let seg = seg.trim_end_matches('\r');
             if !seg.is_empty() {
+                let ins = tracked(doc, "w:ins");
                 if let Some(p) = para_mut(doc, &cur.story, &cur.path) {
+                    let n = seg.chars().count();
                     p.insert_text(cur.off, seg, rpr.clone());
-                    cur.off += seg.chars().count();
+                    if let Some(ins) = &ins {
+                        p.wrap_inserted(cur.off, cur.off + n, ins);
+                    }
+                    cur.off += n;
                 }
             }
             if segs.peek().is_some() {
+                let ins = tracked(doc, "w:ins");
                 if let Some(p) = para_mut(doc, &cur.story, &cur.path) {
                     p.insert_item(cur.off, RunItem::Tab, rpr.clone());
+                    if let Some(ins) = &ins {
+                        p.wrap_inserted(cur.off, cur.off + 1, ins);
+                    }
                     cur.off += 1;
                 }
             }
@@ -226,10 +243,27 @@ pub fn insert_text(doc: &mut Document, pos: &Pos, text: &str, rpr: Option<Elemen
     cur
 }
 
+/// A revision element when changes are being tracked (`w:trackRevisions` on).
+pub fn tracked(doc: &mut Document, name: &str) -> Option<Element> {
+    doc.settings.track_revisions.then(|| doc.revision(name))
+}
+
+/// Mark a paragraph's mark as a tracked insertion or deletion (`w:pPr/w:rPr/w:ins|w:del`).
+pub fn mark_paragraph(p: &mut Paragraph, rev: Element) {
+    let rpr = p.ppr_mut().ensure_child("w:rPr", PPR_ORDER);
+    rpr.remove_child(&rev.name);
+    // Revision markers lead the paragraph mark's run properties.
+    rpr.children.insert(0, crate::xml::Node::Element(rev));
+}
+
 pub fn insert_item(doc: &mut Document, pos: &Pos, item: RunItem, rpr: Option<Element>) -> Pos {
+    let ins = tracked(doc, "w:ins");
     if let Some(p) = para_mut(doc, &pos.story, &pos.path) {
         p.insert_item(pos.off, item, rpr);
         p.cleanup();
+        if let Some(ins) = &ins {
+            p.wrap_inserted(pos.off, pos.off + 1, ins);
+        }
     }
     Pos { off: pos.off + 1, ..pos.clone() }
 }
@@ -237,6 +271,7 @@ pub fn insert_item(doc: &mut Document, pos: &Pos, item: RunItem, rpr: Option<Ele
 /// Enter: split the paragraph at pos, returns the start of the new paragraph.
 pub fn split_paragraph(doc: &mut Document, pos: &Pos) -> Pos {
     let styles = doc.styles.clone();
+    let ins = tracked(doc, "w:ins");
     let Some(container) = blocks_mut(doc, &pos.story).and_then(|b| container_mut(b, &pos.path)) else { return pos.clone() };
     let idx = *pos.path.last().unwrap();
     let Some(Block::Paragraph(p)) = container.get_mut(idx) else { return pos.clone() };
@@ -279,6 +314,13 @@ pub fn split_paragraph(doc: &mut Document, pos: &Pos) -> Pos {
     }
     p.attrs.retain(|(k, _)| !k.starts_with("w14:"));
     tail.attrs.clear();
+    if let Some(ins) = ins {
+        // The new paragraph mark is the tracked insertion.
+        mark_paragraph(p, ins);
+        if let Some(r) = tail.ppr.as_mut().and_then(|x| x.child_mut("w:rPr")) {
+            r.remove_child("w:ins");
+        }
+    }
     container.insert(idx + 1, Block::Paragraph(tail));
     let mut path = pos.path.clone();
     *path.last_mut().unwrap() += 1;
@@ -289,6 +331,39 @@ pub fn split_paragraph(doc: &mut Document, pos: &Pos) -> Pos {
 pub fn delete_range(doc: &mut Document, a: &Pos, b: &Pos) -> Pos {
     let (a, b) = if a.cmp_doc(b) == Ordering::Greater { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) };
     if a.story != b.story {
+        return a;
+    }
+    // Tracked Enter undone by Backspace/Delete: the inserted paragraph mark simply goes.
+    if doc.settings.track_revisions && a.path.len() == b.path.len() && a.path[..a.path.len() - 1] == b.path[..b.path.len() - 1] && *b.path.last().unwrap() == *a.path.last().unwrap() + 1 && b.off == 0 {
+        let len = para_len(doc, &a.story, &a.path);
+        let inserted = para_mut(doc, &a.story, &a.path).is_some_and(|p| p.ppr.as_ref().and_then(|x| x.child("w:rPr")).is_some_and(|r| r.child("w:ins").is_some()));
+        if a.off == len && inserted {
+            if let Some(r) = para_mut(doc, &a.story, &a.path).and_then(|p| p.ppr.as_mut()).and_then(|x| x.child_mut("w:rPr")) {
+                r.remove_child("w:ins");
+            }
+            doc.settings.track_revisions = false;
+            let r = delete_range(doc, &a, &b);
+            doc.settings.track_revisions = true;
+            return r;
+        }
+    }
+    if let Some(del) = tracked(doc, "w:del") {
+        // Tracked: mark content (and the paragraph marks in between) as deleted.
+        let paths = blocks_ref(doc, &a.story).map(|bl| para_paths(bl)).unwrap_or_default();
+        for p in paths.iter().filter(|p| **p >= a.path && **p <= b.path) {
+            let len = para_len(doc, &a.story, p);
+            let (s, e) = if *p == a.path && *p == b.path { (a.off, b.off) } else if *p == a.path { (a.off, len) } else if *p == b.path { (0, b.off) } else { (0, len) };
+            if let Some(pp) = para_mut(doc, &a.story, p) {
+                pp.mark_deleted(s, e, &del);
+                if *p != b.path {
+                    // A mark that was itself a tracked insertion just goes back to not being there.
+                    let was_inserted = pp.ppr.as_ref().and_then(|x| x.child("w:rPr")).is_some_and(|r| r.child("w:ins").is_some());
+                    if !was_inserted {
+                        mark_paragraph(pp, del.clone());
+                    }
+                }
+            }
+        }
         return a;
     }
     if a.path == b.path {
@@ -461,8 +536,30 @@ pub fn format_runs(doc: &mut Document, a: &Pos, b: &Pos, f: &dyn Fn(&mut Element
         let len = para_len(doc, &a.story, p);
         let s = if *p == a.path { a.off } else { 0 };
         let e = if *p == b.path { b.off } else { len };
+        let change = tracked(doc, "w:rPrChange");
         if let Some(pp) = para_mut(doc, &a.story, p) {
-            pp.format_range(s, e, f);
+            match &change {
+                // Tracked: keep the old properties in w:rPrChange (once per run).
+                Some(ch) => pp.format_range(s, e, &|rpr| {
+                    let had = rpr.child("w:rPrChange").is_some();
+                    let mut old = rpr.clone();
+                    old.remove_child("w:rPrChange");
+                    f(rpr);
+                    if !had {
+                        let mut before = Element::new("w:rPr");
+                        before.children = old.children.clone();
+                        let mut c = ch.clone();
+                        c.children.push(crate::xml::Node::Element(before));
+                        rpr.remove_child("w:rPrChange");
+                        rpr.children.push(crate::xml::Node::Element(c));
+                    } else if let Some(pos) = rpr.children.iter().position(|n| matches!(n, crate::xml::Node::Element(e) if e.name == "w:rPrChange")) {
+                        // Keep it last.
+                        let n = rpr.children.remove(pos);
+                        rpr.children.push(n);
+                    }
+                }),
+                None => pp.format_range(s, e, f),
+            }
             // Whole paragraph selected: also format the paragraph mark.
             if s == 0 && e >= len {
                 let mark = pp.ppr_mut().ensure_child("w:rPr", PPR_ORDER);

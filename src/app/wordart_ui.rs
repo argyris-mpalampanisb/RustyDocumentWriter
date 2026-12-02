@@ -83,6 +83,7 @@ fn render(doc: &Document, fonts: &FontDb, art: &WordArt, scale: f32) -> egui::Co
         header_area: (0.0, 0.0),
         footer_area: (page_h, page_h),
         objects: Vec::new(),
+        behind_at: 0,
     };
     let raster = Renderer::new().render(&page, scale);
     egui::ColorImage::from_rgba_unmultiplied([raster.width as usize, raster.height as usize], &raster.pixels)
