@@ -233,6 +233,65 @@ pub struct LayoutOptions {
     pub markup: Markup,
     /// Highlight commented text.
     pub show_comments: bool,
+    /// Lay the text out on screen-sized pages instead of the document's own (Web Layout,
+    /// Read Mode, Outline): every section gets this geometry, without headers, footers,
+    /// columns, page borders or line numbers.
+    pub view: Option<ViewGeom>,
+    /// Outline view: indent by outline level, hide collapsed or filtered paragraphs.
+    pub outline: Option<OutlineView>,
+    /// Shade merge fields (Mailings ▸ Highlight Merge Fields).
+    pub highlight_merge: bool,
+}
+
+/// Page geometry of a screen view (points).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewGeom {
+    pub width: f32,
+    pub height: f32,
+    /// top, right, bottom, left
+    pub margins: (f32, f32, f32, f32),
+}
+
+impl ViewGeom {
+    pub fn apply(&self, sp: &mut SectionProps) {
+        sp.page_w = self.width;
+        sp.page_h = self.height;
+        (sp.margin_top, sp.margin_right, sp.margin_bottom, sp.margin_left) = self.margins;
+        sp.margin_header = 0.0;
+        sp.margin_footer = 0.0;
+        sp.gutter = 0.0;
+        sp.top_fixed = true;
+        sp.bottom_fixed = true;
+        sp.cols = 1;
+        sp.col_widths.clear();
+        sp.col_sep = false;
+        sp.kind = "continuous".into();
+        sp.title_pg = false;
+        sp.headers = [None, None, None];
+        sp.footers = [None, None, None];
+        sp.page_borders.clear();
+        sp.line_numbers = None;
+        sp.v_align = "top".into();
+    }
+}
+
+/// View ▸ Outline state.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutlineView {
+    /// Show headings up to this level (1–9); 0 shows all text.
+    pub level: u8,
+    /// Body indices of collapsed headings.
+    pub collapsed: std::collections::HashSet<usize>,
+    /// Only the first line of each body paragraph.
+    pub first_line_only: bool,
+}
+
+/// The outline level (0 = Heading 1) of a body block, if it's a heading.
+pub fn block_outline_level(res: &Resolver, b: &Block) -> Option<u8> {
+    match b {
+        Block::Paragraph(p) => res.para(p.ppr.as_ref(), None).outline_lvl.filter(|l| *l < 9),
+        _ => None,
+    }
 }
 
 /// Review ▸ Display for Review.
@@ -850,7 +909,12 @@ fn page_borders(sp: &SectionProps, items: &mut Vec<Item>) {
 
 pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> Layout {
     let ctx = Ctx::new(doc, fonts, opts);
-    let sections = doc.sections();
+    let mut sections = doc.sections();
+    if let Some(g) = &opts.view {
+        for (_, sp) in &mut sections {
+            g.apply(sp);
+        }
+    }
     let mut flow = Flow {
         ctx: &ctx,
         pages: Vec::new(),
@@ -883,8 +947,57 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
     let mut sec_i = 0usize;
     let n = doc.body.len();
     let mut i = 0usize;
+    // Outline view: (collapsed heading level hiding what follows, current heading level).
+    let mut hide_below: Option<u8> = None;
+    let mut cur_heading: Option<u8> = None;
     while i < n {
         let block = &doc.body[i];
+        let mut outline_ind: Option<(f32, u8)> = None;
+        if let Some(ov) = &opts.outline {
+            let lvl = block_outline_level(&ctx.res, block);
+            if let (Some(h), Some(l)) = (hide_below, lvl)
+                && l <= h
+            {
+                hide_below = None;
+            }
+            if lvl.is_some() {
+                cur_heading = lvl;
+            }
+            let shown = hide_below.is_none() && matches!(block, Block::Paragraph(_) | Block::Table(_) | Block::Sdt { .. }) && match lvl {
+                Some(l) => ov.level == 0 || l < ov.level,
+                None => ov.level == 0,
+            };
+            if shown && lvl.is_some() && ov.collapsed.contains(&i) {
+                hide_below = lvl;
+            }
+            if !shown {
+                if sec_i < sections.len() - 1 && sections[sec_i].0 == i {
+                    sec_i += 1;
+                    flow.begin_section(sec_i, sections[sec_i].1.clone(), false);
+                }
+                i += 1;
+                continue;
+            }
+            // Symbol: 0 = body text, 1 = heading with text under it, 2 = heading alone.
+            let sym = match lvl {
+                None => 0,
+                Some(l) => match doc.body.get(i + 1) {
+                    Some(b) if block_outline_level(&ctx.res, b).is_none_or(|m| m > l) => 1,
+                    _ => 2,
+                },
+            };
+            let ind = match lvl {
+                Some(l) => l as f32 * 36.0,
+                None => cur_heading.map(|h| (h + 1) as f32 * 36.0).unwrap_or(0.0),
+            };
+            outline_ind = Some((ind, sym));
+        }
+        let outline_base = flow.sect.margin_left;
+        let outline_mark = (flow.pages.len() - 1, flow.page().lines.len());
+        if let Some((ind, _)) = outline_ind {
+            flow.sect.margin_left = outline_base + 22.0 + ind;
+            flow.cols = flow.sect.columns();
+        }
         match block {
             Block::Paragraph(p) => {
                 para::place_paragraph(&mut flow, p, vec![i], &doc.body, i);
@@ -907,6 +1020,14 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
                 }
             }
             Block::Other(_) => {}
+        }
+        if let Some((ind, sym)) = outline_ind {
+            flow.sect.margin_left = outline_base;
+            flow.cols = flow.sect.columns();
+            outline_symbol(&mut flow, outline_mark, i, outline_base + ind + 10.0, sym);
+            if opts.outline.as_ref().is_some_and(|o| o.first_line_only) && sym == 0 {
+                outline_first_line(&mut flow, outline_mark, i);
+            }
         }
         // Section boundary after this block?
         if sec_i < sections.len() - 1 && sections[sec_i].0 == i {
@@ -1133,4 +1254,59 @@ fn line_numbers(ctx: &Ctx, sections: &[(usize, SectionProps)], pages: &mut [Page
         }
         page.items.extend(out);
     }
+}
+
+/// Outline view: the ⊕ / ⊖ / ◦ symbol in front of a block's first line.
+fn outline_symbol(flow: &mut Flow, from: (usize, usize), block: usize, x: f32, sym: u8) {
+    let mut at = None;
+    for (pi, page) in flow.pages.iter().enumerate().skip(from.0) {
+        let start = if pi == from.0 { from.1 } else { 0 };
+        if let Some(l) = page.lines.iter().skip(start).find(|l| l.story == Story::Body && l.path.first() == Some(&block)) {
+            at = Some((pi, l.top, l.baseline));
+            break;
+        }
+    }
+    let Some((pi, top, base)) = at else { return };
+    let grey = Color(0x59, 0x59, 0x59);
+    let r = if sym == 0 { 2.5 } else { 5.0 };
+    let cy = if sym == 0 { base - 4.0 } else { (base - 4.5).max(top + r) };
+    let pts: Vec<(f32, f32)> = (0..24).map(|k| {
+        let a = k as f32 / 24.0 * std::f32::consts::TAU;
+        (x + r * a.cos(), cy + r * a.sin())
+    }).collect();
+    let items = &mut flow.pages[pi].items;
+    items.push(Item::Path { pts, closed: true, fill: Some(Color::WHITE), stroke: Some((grey, 0.9)) });
+    if sym != 0 {
+        items.push(Item::Rect { x: x - 3.0, y: cy - 0.45, w: 6.0, h: 0.9, color: grey });
+    }
+    if sym == 1 {
+        items.push(Item::Rect { x: x - 0.45, y: cy - 3.0, w: 0.9, h: 6.0, color: grey });
+    }
+}
+
+/// Outline view ▸ Show First Line Only: drop the later lines of a body paragraph and pull
+/// what follows up.
+fn outline_first_line(flow: &mut Flow, from: (usize, usize), block: usize) {
+    if from.0 + 1 != flow.pages.len() {
+        return;
+    }
+    let page = &mut flow.pages[from.0];
+    let mine: Vec<usize> = (from.1..page.lines.len()).filter(|&k| page.lines[k].story == Story::Body && page.lines[k].path.first() == Some(&block)).collect();
+    if mine.len() < 2 {
+        return;
+    }
+    let first_bottom = page.lines[mine[0]].bottom;
+    let cut = page.lines[mine[1]].top;
+    let last_bottom = page.lines[*mine.last().unwrap()].bottom;
+    for k in mine.iter().skip(1).rev() {
+        page.lines.remove(*k);
+    }
+    // Nothing after this paragraph is on the page yet, so everything from the second line down is its own.
+    page.items.retain(|it| it.top_bottom().0 < cut - 0.5);
+    // Keep the caret able to reach the end: the first line stands for the whole paragraph.
+    if let Some(l) = page.lines.iter_mut().find(|l| l.story == Story::Body && l.path.first() == Some(&block)) {
+        let len = l.para_len;
+        l.end = len;
+    }
+    flow.y -= last_bottom - first_bottom;
 }

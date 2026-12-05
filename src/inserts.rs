@@ -23,7 +23,7 @@ fn esc(s: &str) -> String {
 }
 
 /// Parse a fragment written with the prefixes above, without namespace declarations.
-fn frag(x: &str) -> Element {
+pub(crate) fn frag(x: &str) -> Element {
     let mut e = xml::parse_str(&format!("<x {NS}>{x}</x>")).unwrap_or_else(|e| panic!("{e:?}\n{x}")).root.elements().next().cloned().unwrap();
     strip(&mut e);
     e
@@ -760,6 +760,16 @@ impl Document {
             p.insert_inlines(pos.off, fp.inlines);
         }
         Pos { off: pos.off + result.chars().count(), ..pos.clone() }
+    }
+
+    /// Insert runs given as XML (a field with nested fields, say); returns the position after them.
+    pub fn insert_field_xml(&mut self, pos: &Pos, runs: &str) -> Pos {
+        let Block::Paragraph(fp) = model::parse_block(&frag(&format!("<w:p>{runs}</w:p>"))) else { return pos.clone() };
+        let n = fp.char_len();
+        if let Some(p) = edit::para_mut(self, &pos.story, &pos.path) {
+            p.insert_inlines(pos.off, fp.inlines);
+        }
+        Pos { off: pos.off + n, ..pos.clone() }
     }
 
     /// Insert a document property as a content control bound to `core.xml` (as Word does).

@@ -35,6 +35,16 @@ fn read_only(cmd: &Cmd) -> bool {
             | Cmd::DarkPage
             | Cmd::WordCount
             | Cmd::About
+            | Cmd::SetView(_)
+            | Cmd::MultiPage
+            | Cmd::ToggleGridlines
+            | Cmd::NewWindow
+            | Cmd::ArrangeAll
+            | Cmd::Split
+            | Cmd::FocusWindow(_)
+            | Cmd::OutlineShowLevel(_)
+            | Cmd::OutlineExpand(_)
+            | Cmd::Print
             | Cmd::Unsupported(_)
             | Cmd::NextNote(..)
             | Cmd::ShowNotes
@@ -63,6 +73,13 @@ fn read_only(cmd: &Cmd) -> bool {
 impl App {
     /// Is editing blocked by Restrict Editing? (Shows why when it is.)
     pub fn blocked(&mut self, cmd: Option<&Cmd>) -> bool {
+        // Mailings ▸ Preview Results shows merged text: edits wait until it's turned off.
+        if self.mail.preview && !cmd.is_some_and(|c| read_only(c) || matches!(c, Cmd::Mail(_) | Cmd::Undo | Cmd::Redo)) {
+            if matches!(self.dialog, Dialog::None) {
+                self.dialog = Dialog::Message(tr("Preview Results").into(), tr("You're previewing merged results. Turn off Preview Results (Mailings tab) to edit the document.").into());
+            }
+            return true;
+        }
         let Some(mode) = self.doc.settings.protection.clone() else { return false };
         if cmd.is_some_and(read_only) {
             return false;

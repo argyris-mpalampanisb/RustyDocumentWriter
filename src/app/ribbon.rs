@@ -43,12 +43,17 @@ fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
 
 /// Large ribbon button: 32px icon above a (possibly two-line) label.
 pub fn big(ui: &mut Ui, icon: Icon, label: &str, dropdown: bool, enabled: bool) -> Response {
+    big_c(ui, icon, label, dropdown, enabled, false)
+}
+
+/// Large ribbon button that can show as checked (the current view, a toggle that's on).
+pub fn big_c(ui: &mut Ui, icon: Icon, label: &str, dropdown: bool, enabled: bool, checked: bool) -> Response {
     let label = tr(label);
     let lines: Vec<&str> = label.split('\n').collect();
     let tw = lines.iter().map(|l| text_width(ui, l, 12.0)).fold(0.0, f32::max) + if dropdown && lines.len() == 1 { 0.0 } else { 0.0 };
     let w = (tw + 10.0).max(46.0);
     let (rect, r) = ui.allocate_exact_size(vec2(w, CONTENT_H), Sense::click());
-    paint_bg(ui, &r, rect, false, enabled);
+    paint_bg(ui, &r, rect, checked, enabled);
     let fg = if enabled { pal().icon } else { pal().text_disabled };
     let ir = Rect::from_center_size(pos2(rect.center().x, rect.top() + 22.0), vec2(30.0, 30.0));
     icons::paint(ui.painter(), icon, ir, fg);
@@ -72,11 +77,16 @@ pub fn big(ui: &mut Ui, icon: Icon, label: &str, dropdown: bool, enabled: bool) 
 
 /// Small ribbon button: 16px icon + label (stacked three per column).
 pub fn small(ui: &mut Ui, icon: Icon, label: &str, dropdown: bool, enabled: bool) -> Response {
+    small_c(ui, icon, label, dropdown, enabled, false)
+}
+
+/// Small ribbon button that can show as checked.
+pub fn small_c(ui: &mut Ui, icon: Icon, label: &str, dropdown: bool, enabled: bool, checked: bool) -> Response {
     let label = tr(label);
     let tw = text_width(ui, label, 12.5);
     let w = 28.0 + tw + if dropdown { 14.0 } else { 6.0 };
     let (rect, r) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
-    paint_bg(ui, &r, rect, false, enabled);
+    paint_bg(ui, &r, rect, checked, enabled);
     let fg = if enabled { pal().icon } else { pal().text_disabled };
     icons::paint(ui.painter(), icon, Rect::from_center_size(pos2(rect.left() + 13.0, rect.center().y), vec2(16.0, 16.0)), fg);
     let tc = if enabled { pal().text } else { pal().text_disabled };
@@ -98,6 +108,10 @@ pub fn icon_btn(ui: &mut Ui, icon: Icon, tip: &str, checked: bool, dropdown: boo
         chevron(ui, pos2(rect.right() - 6.0, rect.center().y), pal().icon);
     }
     r.on_hover_text(tr(tip))
+}
+
+pub(super) fn group_pub(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    group(ui, label, add)
 }
 
 fn group(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
@@ -312,7 +326,8 @@ pub fn tabs_row(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     if draw_tab(ui, "File", false).clicked() {
         app.backstage = true;
     }
-    for t in Tab::ALL {
+    let tabs: Vec<Tab> = if app.view == super::views::ViewMode::Outline { std::iter::once(Tab::Outlining).chain(Tab::ALL).collect() } else { Tab::ALL.to_vec() };
+    for t in tabs {
         let collapsed = app.settings.ribbon_collapsed;
         // While collapsed, the selected tab is only underlined when its ribbon is showing.
         let r = draw_tab(ui, t.label(), app.tab == t && (!collapsed || app.ribbon_peek));
@@ -357,7 +372,8 @@ pub fn ribbon(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         Tab::Design => design(app, &mut child, cmds),
         Tab::Layout => layout_tab(app, &mut child, cmds),
         Tab::References => references(app, &mut child, cmds),
-        Tab::Mailings => mailings(&mut child, cmds),
+        Tab::Mailings => super::mailings_ui::mailings_tab(app, &mut child, cmds),
+        Tab::Outlining => super::views::outlining_tab(app, &mut child, cmds),
         Tab::Review => review(app, &mut child, cmds),
         Tab::View => view(app, &mut child, cmds),
         Tab::Help => help(&mut child, cmds),
@@ -1412,34 +1428,6 @@ fn references(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     });
 }
 
-fn mailings(ui: &mut Ui, _cmds: &mut Vec<Cmd>) {
-    group(ui, "Create", |ui| {
-        big(ui, Icon::Envelopes, "Envelopes", false, false);
-        big(ui, Icon::Labels, "Labels", false, false);
-    });
-    group(ui, "Start Mail Merge", |ui| {
-        big(ui, Icon::StartMerge, "Start Mail\nMerge", true, false);
-        big(ui, Icon::Recipients, "Select\nRecipients", true, false);
-        big(ui, Icon::EditRecipients, "Edit\nRecipient List", false, false);
-    });
-    group(ui, "Write & Insert Fields", |ui| {
-        for (ic, l) in [(Icon::Highlight2, "Highlight\nMerge Fields"), (Icon::AddressBlock, "Address\nBlock"), (Icon::Greeting, "Greeting\nLine"), (Icon::MergeField, "Insert Merge\nField")] {
-            big(ui, ic, l, false, false);
-        }
-        column(ui, |ui| {
-            small(ui, Icon::Rules, "Rules", true, false);
-            small(ui, Icon::MatchFields, "Match Fields", false, false);
-            small(ui, Icon::UpdateLabels, "Update Labels", false, false);
-        });
-    });
-    group(ui, "Preview Results", |ui| {
-        big(ui, Icon::Preview, "Preview\nResults", false, false);
-    });
-    group(ui, "Finish", |ui| {
-        big(ui, Icon::FinishMerge, "Finish &\nMerge", true, false);
-    });
-}
-
 fn review(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     use super::review_ui;
     use rusty_document_writer::layout::Markup;
@@ -1542,16 +1530,7 @@ fn review(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
 }
 
 fn view(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
-    group(ui, "Views", |ui| {
-        big(ui, Icon::ReadMode, "Read\nMode", false, false);
-        let r = big(ui, Icon::PrintLayout, "Print\nLayout", false, true);
-        ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(1.0, pal().border()), StrokeKind::Inside);
-        big(ui, Icon::WebLayout, "Web\nLayout", false, false);
-        column(ui, |ui| {
-            small(ui, Icon::Outline, "view\u{4}Outline", false, false);
-            small(ui, Icon::Draft, "Draft", false, false);
-        });
-    });
+    group(ui, "Views", |ui| super::views::views_group(app, ui, cmds));
     group(ui, "Dark Mode", |ui| {
         if big(ui, Icon::DarkMode, "Switch\nModes", false, true).on_hover_text(tr("Show the page in dark colours")).clicked() {
             cmds.push(Cmd::DarkPage);
@@ -1594,8 +1573,10 @@ fn view(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             if ui.checkbox(&mut ruler, tr("Ruler")).changed() {
                 cmds.push(Cmd::ToggleRuler);
             }
-            let mut grid = false;
-            ui.add_enabled(false, egui::Checkbox::new(&mut grid, tr("Gridlines")));
+            let mut grid = app.gridlines;
+            if ui.checkbox(&mut grid, tr("Gridlines")).changed() {
+                cmds.push(Cmd::ToggleGridlines);
+            }
             let mut nav = app.show_nav;
             if ui.checkbox(&mut nav, tr("Navigation Pane")).changed() {
                 cmds.push(Cmd::ToggleNav);
@@ -1618,20 +1599,15 @@ fn view(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             if small(ui, Icon::OnePage, "One Page", false, true).clicked() {
                 cmds.push(Cmd::ZoomOnePage);
             }
-            small(ui, Icon::MultiPage, "Multiple Pages", false, false);
+            if small_c(ui, Icon::MultiPage, "Multiple Pages", false, true, app.multi_page).clicked() {
+                cmds.push(Cmd::MultiPage);
+            }
             if small(ui, Icon::PageWidth, "Page Width", false, true).clicked() {
                 cmds.push(Cmd::ZoomPageWidth);
             }
         });
     });
-    group(ui, "Window", |ui| {
-        column(ui, |ui| {
-            small(ui, Icon::NewWindow, "New Window", false, false);
-            small(ui, Icon::ArrangeAll, "Arrange All", false, false);
-            small(ui, Icon::Split, "Split", false, false);
-        });
-        big(ui, Icon::SwitchWindows, "Switch\nWindows", true, false);
-    });
+    group(ui, "Window", |ui| super::views::window_group(app, ui, cmds));
     group(ui, "Macros", |ui| {
         big(ui, Icon::Macros, "Macros", true, false);
     });
@@ -1841,12 +1817,19 @@ pub fn status_bar(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         return;
     }
     // View buttons.
-    for (i, ic) in [Icon::WebLayout, Icon::PrintLayout, Icon::ReadMode].iter().enumerate() {
+    use super::views::ViewMode;
+    for (i, (ic, mode, tip)) in [(Icon::WebLayout, ViewMode::Web, "Web Layout"), (Icon::PrintLayout, ViewMode::Print, "Print Layout"), (Icon::ReadMode, ViewMode::Read, "Read Mode")].into_iter().enumerate() {
         let r = Rect::from_center_size(pos2(rx - 14.0, y), vec2(26.0, 20.0));
-        if i == 1 {
+        let resp = ui.interact(r, Id::NULL.with(("status-view", i)), Sense::click()).on_hover_text(tr(tip));
+        if app.view == mode {
             p.rect_filled(r, 2.0, pal().checked);
+        } else if resp.hovered() {
+            p.rect_filled(r, 2.0, pal().hover);
         }
-        icons::paint(&p, *ic, r.shrink2(vec2(6.0, 3.0)), pal().text_dim);
+        if resp.clicked() {
+            cmds.push(Cmd::SetView(mode));
+        }
+        icons::paint(&p, ic, r.shrink2(vec2(6.0, 3.0)), pal().text_dim);
         rx -= 30.0;
     }
     let focus = tr("Focus");

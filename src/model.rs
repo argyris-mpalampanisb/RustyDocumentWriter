@@ -1084,6 +1084,33 @@ impl Paragraph {
             tail.inlines.insert(0, tail_top);
             self.inlines[top] = head_top;
         }
+        // A field that closes right at the split point (Enter after a field at the end of a
+        // paragraph) keeps its end marker: otherwise the field would span two paragraphs.
+        let mut open = 0i32;
+        self.visit_runs(&mut |_, r, _| {
+            for it in &r.items {
+                if let RunItem::FldChar { kind, .. } = it {
+                    match kind.as_str() {
+                        "begin" => open += 1,
+                        "end" => open -= 1,
+                        _ => {}
+                    }
+                }
+            }
+        });
+        while open > 0 {
+            let Some(Inline::Run(r)) = tail.inlines.first() else { break };
+            if !r.items.iter().all(|i| item_len(i) == 0) {
+                break;
+            }
+            let ends = r.items.iter().filter(|i| matches!(i, RunItem::FldChar { kind, .. } if kind == "end")).count() as i32;
+            if ends == 0 && !r.items.iter().any(|i| matches!(i, RunItem::FldChar { .. })) {
+                break;
+            }
+            let run = tail.inlines.remove(0);
+            self.inlines.push(run);
+            open -= ends;
+        }
         // Bookmarks and other markers that ended up as leading items stay with the tail; fine.
         self.cleanup();
         tail.cleanup();
@@ -1208,6 +1235,26 @@ mod tests {
             p.inlines.push(Inline::Run(Run { rpr, items: vec![RunItem::Text(t.to_string())], attrs: vec![] }));
         }
         p
+    }
+
+    #[test]
+    fn split_after_a_field_keeps_it_whole() {
+        let fc = |k: &str| Inline::Run(Run { rpr: None, items: vec![RunItem::FldChar { kind: k.into(), raw: Element::new("w:fldChar").with_attr("w:fldCharType", k) }], attrs: vec![] });
+        let mut p = para(&[("Page ", false)]);
+        p.inlines.push(fc("begin"));
+        p.inlines.push(Inline::Run(Run { rpr: None, items: vec![RunItem::InstrText(" PAGE ".into())], attrs: vec![] }));
+        p.inlines.push(fc("separate"));
+        p.inlines.push(Inline::Run(Run { rpr: None, items: vec![RunItem::Text("1".into())], attrs: vec![] }));
+        p.inlines.push(fc("end"));
+        let n = p.char_len();
+        let tail = p.split_off(n);
+        let ends = |q: &Paragraph| {
+            let mut v = Vec::new();
+            q.visit_runs(&mut |_, r, _| v.extend(r.items.iter().filter_map(|i| if let RunItem::FldChar { kind, .. } = i { Some(kind.clone()) } else { None })));
+            v
+        };
+        assert_eq!(ends(&p), ["begin", "separate", "end"]);
+        assert!(ends(&tail).is_empty());
     }
 
     #[test]
