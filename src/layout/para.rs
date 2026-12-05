@@ -229,6 +229,12 @@ fn review_style(ctx: &Ctx, st: Rc<RStyle>, format_change: bool) -> (Rc<RStyle>, 
 // ---------------------------------------------------------------------------
 // Atom building
 
+/// Mail merge fields (shaded by Highlight Merge Fields).
+pub fn is_merge_instr(instr: &str) -> bool {
+    let kw = instr.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
+    matches!(kw.as_str(), "MERGEFIELD" | "ADDRESSBLOCK" | "GREETINGLINE" | "NEXT" | "NEXTIF" | "SKIPIF" | "MERGEREC" | "MERGESEQ")
+}
+
 struct FieldState {
     stack: Vec<(String, bool)>, // (instr, in_result)
 }
@@ -351,8 +357,18 @@ pub fn build_atoms(
                             _ if fs.stack.last().is_some_and(|(i, r)| *r && i.ends_with("\u{1}SKIP")) => {}
                             _ if hidden => {}
                             RunItem::Text(t) => {
+                                // Mailings ▸ Highlight Merge Fields: grey behind merge field results.
+                                let shaded;
+                                let st = if ctx.opts.highlight_merge && fs.stack.iter().any(|(i, r)| *r && is_merge_instr(i)) {
+                                    let mut s2 = (*st).clone();
+                                    s2.rp.shading = Some(Color(0xD9, 0xD9, 0xD9));
+                                    shaded = Rc::new(s2);
+                                    &shaded
+                                } else {
+                                    &st
+                                };
                                 for (k, c) in t.chars().enumerate() {
-                                    atoms.push(make_char_atom(ctx, c, &st, Some(o + k)));
+                                    atoms.push(make_char_atom(ctx, c, st, Some(o + k)));
                                 }
                             }
                             RunItem::Tab => atoms.push(simple_atom(AK::Tab, &st, Some(o))),
@@ -728,6 +744,7 @@ pub fn break_lines(
     mut limits: impl FnMut(f32, f32, f32) -> LineLimits,
 ) -> Vec<Line> {
     let tabs = TabCtx { pp, default_tab: ctx.doc.settings.default_tab };
+    let screen_view = ctx.opts.view.is_some();
     let mut lines = Vec::new();
     let mut i = 0usize;
     let n = atoms.len();
@@ -801,6 +818,9 @@ pub fn break_lines(
                 }
                 AK::Tab => {
                     let (pos, kind, leader) = tabs.next_stop(x);
+                    // Screen views (Web Layout, Read Mode, Outline) are narrower than the page:
+                    // right tabs (tables of contents) end at the text edge.
+                    let pos = if screen_view && matches!(kind.as_str(), "right" | "end") { pos.min(right) } else { pos };
                     let w = match kind.as_str() {
                         "right" | "end" => (pos - x - segment_width(atoms, j, false)).max(0.0),
                         "center" => (pos - x - segment_width(atoms, j, false) / 2.0).max(0.0),

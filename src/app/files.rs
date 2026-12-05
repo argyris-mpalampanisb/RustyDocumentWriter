@@ -16,11 +16,12 @@ pub const WORD_EXTS: &[&str] = &["docx", "docm", "dotx", "dotm"];
 /// Other documents, opened by converting them with LibreOffice.
 pub const IMPORT_EXTS: &[&str] = &["doc", "odt", "rtf", "html", "htm", "txt"];
 /// Resolution of the parts of an exported PDF that stay pictures (text effects).
-const PDF_DPI: f32 = 200.0;
+pub(super) const PDF_DPI: f32 = 200.0;
 
 pub enum Done {
     Opened(PathBuf, Result<Box<(Document, Format)>, String>),
     Exported(Result<(), String>),
+    Printed(Result<String, String>),
 }
 
 pub struct Job {
@@ -44,7 +45,7 @@ fn file_name(p: &Path) -> String {
 }
 
 impl App {
-    fn start_job(&mut self, label: String, work: impl FnOnce() -> Done + Send + 'static) {
+    pub(super) fn start_job(&mut self, label: String, work: impl FnOnce() -> Done + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(work());
@@ -200,6 +201,8 @@ impl App {
                     Done::Opened(_, Err(e)) => self.dialog = Dialog::Message(tr("Couldn't open the document").into(), e),
                     Done::Exported(Ok(())) => {}
                     Done::Exported(Err(e)) => self.dialog = Dialog::Message(tr("Couldn't export").into(), e),
+                    Done::Printed(Ok(_)) => self.backstage = false,
+                    Done::Printed(Err(e)) => self.dialog = Dialog::Message(tr("Couldn't print").into(), e),
                 }
             }
             Err(mpsc::TryRecvError::Empty) => {

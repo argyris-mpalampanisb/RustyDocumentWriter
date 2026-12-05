@@ -98,6 +98,8 @@ We open the test documents in a **reference word processor**, record where every
 - 📥 Opens .docx, .docm, .dotx and .dotm natively, and .doc, .odt, .rtf, .html and .txt by converting them with [LibreOffice](https://www.libreoffice.org) when it's installed
 - 📤 Exports to PDF exactly as laid out on screen, with real, searchable text in embedded (subsetted) fonts and pictures in their own format (no LibreOffice needed), and to .odt, .doc, .rtf, .html and .txt
 - 💾 Save as document, template or macro-enabled; saving copies every untouched part straight from the original file, still compressed
+- 🖨️ Printing (File ▸ Print, Ctrl+P): printer, copies, all / current / custom pages, one- or two-sided, collation, pages per sheet, and a page-by-page preview (CUPS on Linux and macOS, the system's PDF handler on Windows)
+- ✉️ Mailings: envelopes (8 sizes, added to the document or printed) and labels (11 Avery products, a full page or a single label); mail merge for letters, e-mail, envelopes, labels and directories, from CSV/TSV, Excel (.xlsx) or a Word table, or a list typed in; Edit Recipient List (include, filter, sort), Address Block, Greeting Line, merge fields, Rules (Ask, Fill-in, If…Then…Else, Merge Record/Sequence #, Next Record (If), Set Bookmark, Skip Record If), Match Fields, Update Labels, Highlight Merge Fields, Preview Results with record navigation and Find Recipient, Check for Errors, and Finish & Merge to a new document, the printer, separate .docx/PDF files or .eml e-mail files. The data source is linked as Word links it
 
 </td>
 <td width="50%" valign="top">
@@ -118,6 +120,7 @@ We open the test documents in a **reference word processor**, record where every
 - 🔍 Find & replace
 - ➕ Insert tables, pictures, symbols, breaks, dates
 - 🧭 Navigation pane, ruler, zoom, dark page mode
+- 👓 Views: Read Mode (pages fitted to the screen, page turning, column width, sepia/inverse), Print Layout, Web Layout (text wraps to the window), Outline (promote/demote, move, expand/collapse, show level, first line only) and Draft; Multiple Pages, gridlines, Split, New Window, Arrange All and Switch Windows
 - 🔷 Objects: text boxes, SmartArt (6 layouts, built from shapes every reader shows), charts (column, bar, line, area, pie, doughnut) with a data sheet, equations typed in LaTeX and stored as Office Math, icons, screenshots, signature lines, Quick Parts (fields, document properties, saved snippets), text from another file, header & footer designs
 - 📌 Arrange: click an object to select it, drag to move, resize from the handles, turn it with the rotation handle; wrap text, 9-place positioning, bring forward/send backward, align, group/ungroup, rotate/flip and a Selection Pane to rename or hide objects
 - 🖌️ Format Painter (double-click to keep it on) and Sort (paragraphs or table rows, as text or numbers)
@@ -214,6 +217,9 @@ src/
 ├── 📦 opc.rs        zip package; untouched parts copied still compressed
 ├── 🔄 convert.rs    format detection; .doc/.odt/.rtf… through LibreOffice
 ├── 🖨️ pdf.rs        PDF export: embedded fonts, vector text and shapes
+├── 🖨️ print.rs      printing through CUPS / the system print service
+├── ✉️ mailmerge.rs  recipient lists, merge fields and rules, the merge itself
+├── 📮 envelopes.rs  envelopes and label sheets
 ├── 🌳 model.rs      editable paragraphs / runs / tables
 ├── 🎨 props.rs      the DOCX formatting cascade, themes, numbering
 ├── 📄 document.rs   load · save · new (modern Normal template)
@@ -243,7 +249,7 @@ src/
 
 - [ ] 🌍 Complex scripts (Arabic, Hebrew, Indic) via shaping + BiDi
 - [ ] 📋 Rich clipboard (paste with formatting)
-- [ ] 🖨️ Printing
+- [x] 🖨️ Printing
 - [ ] ⚡ Incremental layout for huge documents
 - [ ] 🧮 Table editing (rows, columns, resizing)
 - [ ] 🌀 WordArt text warps (arch, wave, circle) and 3D rotation
@@ -251,7 +257,7 @@ src/
 - [x] 🖼️ Page & Design: borders, watermarks, cover pages, drop caps, line numbers, hyphenation, themes
 - [x] 📚 References & Review: notes, captions, citations, index, comments, track changes, spelling, compare, protect
 - [x] 🔷 Objects & Arrange: text boxes, positioning, grouping, rotation, icons, charts, SmartArt, equations
-- [ ] ✉️ Mailings & View: envelopes, labels, mail merge, read mode, outline, split view
+- [x] ✉️ Mailings & View: envelopes, labels, mail merge, read mode, web layout, outline, draft, split view, new window
 
 ---
 

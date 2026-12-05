@@ -16,28 +16,108 @@ fn k(app: &App) -> f32 {
     app.zoom * 96.0 / 72.0
 }
 
-/// Page rectangles in content coordinates.
-fn page_rects(app: &App, view_w: f32) -> (Vec<Rect>, egui::Vec2) {
+/// Where the pages go in a pane, in content coordinates: `rects` are the whole pages (the
+/// page-to-screen mapping), `clips` the parts shown (Draft, Web Layout and Outline show
+/// only part of each page; Read Mode only the current screen).
+pub struct Placed {
+    pub rects: Vec<Rect>,
+    pub clips: Vec<Rect>,
+    pub size: egui::Vec2,
+    /// Page shadows (Print Layout and Read Mode).
+    pub shadows: bool,
+    /// Dotted lines where pages meet (Draft).
+    pub seams: Vec<(f32, f32, f32)>,
+}
+
+fn place_pages(app: &App, view_w: f32, view_h: f32) -> Placed {
+    use super::views::ViewMode;
     let k = k(app);
-    let mut rects = Vec::new();
-    let mut y = TOP_PAD;
-    let mut max_w: f32 = 0.0;
+    let mut out = Placed { rects: Vec::new(), clips: Vec::new(), size: vec2(view_w, 100.0), shadows: true, seams: Vec::new() };
+    let Some(l) = &app.layout else { return out };
     // Comment balloons go to the right of the pages.
-    let extra = if app.show_comments && !app.doc.comments.items.is_empty() { super::review_ui::BALLOON_W + 28.0 } else { 0.0 };
-    if let Some(l) = &app.layout {
-        for p in &l.pages {
-            max_w = max_w.max(p.width * k);
+    let extra = if app.show_comments && !app.doc.comments.items.is_empty() && matches!(app.view, ViewMode::Print | ViewMode::Draft) { super::review_ui::BALLOON_W + 28.0 } else { 0.0 };
+    let max_w = l.pages.iter().map(|p| p.width * k).fold(0.0, f32::max);
+    match app.view {
+        ViewMode::Print => {
+            let content_w = view_w.max(max_w + 40.0 + extra);
+            // Multiple Pages: as many side by side as fit.
+            let per_row = if app.multi_page { (((view_w - 40.0 - extra) + PAGE_GAP) / (max_w + PAGE_GAP)).floor().max(1.0) as usize } else { 1 };
+            let mut y = TOP_PAD;
+            for row in l.pages.chunks(per_row) {
+                let row_w: f32 = row.iter().map(|p| p.width * k).sum::<f32>() + PAGE_GAP * (row.len() - 1) as f32;
+                let mut x = (content_w - row_w - extra) / 2.0;
+                let mut row_h: f32 = 0.0;
+                for p in row {
+                    let r = Rect::from_min_size(pos2(x, y), vec2(p.width * k, p.height * k));
+                    out.rects.push(r);
+                    out.clips.push(r);
+                    x += r.width() + PAGE_GAP;
+                    row_h = row_h.max(r.height());
+                }
+                y += row_h + PAGE_GAP;
+            }
+            out.size = vec2(content_w, y + TOP_PAD);
         }
-        let content_w = view_w.max(max_w + 40.0 + extra);
-        for p in &l.pages {
-            let w = p.width * k;
-            let h = p.height * k;
-            rects.push(Rect::from_min_size(pos2((content_w - w - extra) / 2.0, y), vec2(w, h)));
-            y += h + PAGE_GAP;
+        ViewMode::Draft => {
+            // The text area of every page, one under the other, with a dotted line at each page break.
+            out.shadows = false;
+            let crop = |p: &rusty_document_writer::layout::Page| -> (f32, f32, f32, f32) {
+                let (_, mr, _, ml) = p.margins;
+                ((ml - 18.0).max(0.0), (p.header_area.1 - 6.0).max(0.0), (p.width - mr + 18.0).min(p.width), (p.footer_area.0 + 6.0).min(p.height))
+            };
+            let vis_w = l.pages.iter().map(|p| { let c = crop(p); (c.2 - c.0) * k }).fold(0.0, f32::max);
+            let content_w = view_w.max(vis_w + 40.0 + extra);
+            let left = (content_w - vis_w - extra) / 2.0;
+            let mut y = 8.0;
+            for (i, p) in l.pages.iter().enumerate() {
+                let (x0, y0, x1, y1) = crop(p);
+                let clip = Rect::from_min_size(pos2(left, y), vec2((x1 - x0) * k, (y1 - y0) * k));
+                out.rects.push(Rect::from_min_size(pos2(left - x0 * k, y - y0 * k), vec2(p.width * k, p.height * k)));
+                out.clips.push(clip);
+                y = clip.bottom();
+                if i + 1 < l.pages.len() {
+                    out.seams.push((y, left, left + vis_w));
+                }
+            }
+            out.size = vec2(content_w, y + TOP_PAD);
         }
-        return (rects, vec2(content_w, y + TOP_PAD));
+        ViewMode::Web | ViewMode::Outline => {
+            // Screen-wide pages laid end to end, each cut to its text.
+            out.shadows = false;
+            let mut y = if app.view == ViewMode::Outline { 12.0 } else { 0.0 };
+            for p in &l.pages {
+                let bottom = p.lines.iter().map(|l| l.bottom).chain(p.objects.iter().map(|o| o.y + o.h)).fold(0.0, f32::max);
+                let h = if bottom > 0.0 { (bottom + 4.0).min(p.height) } else { 0.0 };
+                out.rects.push(Rect::from_min_size(pos2(0.0, y), vec2(p.width * k, p.height * k)));
+                out.clips.push(Rect::from_min_size(pos2(0.0, y), vec2(p.width * k, h * k)));
+                y += h * k;
+            }
+            out.size = vec2(view_w.max(max_w), (y + 60.0).max(view_h));
+        }
+        ViewMode::Read => {
+            // The current screen: `read_per_screen` pages side by side, centred.
+            let n = app.read_per_screen().max(1);
+            let first = app.read.page.min(l.pages.len().saturating_sub(1)) / n * n;
+            let shown = &l.pages[first..(first + n).min(l.pages.len())];
+            let total_w: f32 = shown.iter().map(|p| p.width * k).sum::<f32>() + 24.0 * (shown.len().saturating_sub(1)) as f32;
+            let mut x = ((view_w - total_w) / 2.0).max(0.0);
+            for (i, p) in l.pages.iter().enumerate() {
+                let r = if i >= first && i < first + n {
+                    let y = ((view_h - 22.0 - p.height * k) / 2.0).max(4.0);
+                    let r = Rect::from_min_size(pos2(x, y), vec2(p.width * k, p.height * k));
+                    x += r.width() + 24.0;
+                    r
+                } else {
+                    // Off screen.
+                    Rect::from_min_size(pos2(-1.0e6, -1.0e6), vec2(p.width * k, p.height * k))
+                };
+                out.rects.push(r);
+                out.clips.push(r);
+            }
+            out.size = vec2(view_w, view_h);
+        }
     }
-    (rects, vec2(view_w, 100.0))
+    out
 }
 
 fn dark_transform(px: &mut [u8]) {
@@ -55,8 +135,34 @@ fn dark_transform(px: &mut [u8]) {
     }
 }
 
-fn ensure_texture(app: &mut App, ctx: &egui::Context, idx: usize, scale: f32) -> Option<egui::TextureId> {
-    let skey = (scale * 1000.0) as u32 ^ if app.dark_page { 1 << 31 } else { 0 };
+/// How page pictures are tinted: 0 = as is, 1 = dark (Switch Modes, Read Mode inverse), 2 = sepia.
+fn tint(app: &App) -> u32 {
+    use super::views::ViewMode;
+    match (app.view, app.read.color) {
+        (ViewMode::Read, 1) => 2,
+        (ViewMode::Read, 2) => 1,
+        _ => app.dark_page as u32,
+    }
+}
+
+fn tex_key(app: &App, scale: f32) -> u32 {
+    ((scale * 1000.0) as u32 & 0x3FFF_FFFF) | (tint(app) << 30)
+}
+
+fn sepia_transform(px: &mut [u8]) {
+    // White paper becomes #F8F1E3 and black text a warm dark brown.
+    for c in px.as_chunks_mut::<4>().0 {
+        let (r, g, b) = (c[0] as f32, c[1] as f32, c[2] as f32);
+        let t = [(0xF8, 0x5B), (0xF1, 0x46), (0xE3, 0x2E)];
+        for (i, v) in [r, g, b].into_iter().enumerate() {
+            let (hi, lo) = (t[i].0 as f32, t[i].1 as f32);
+            c[i] = (lo + v / 255.0 * (hi - lo)).round() as u8;
+        }
+    }
+}
+
+pub(super) fn ensure_texture(app: &mut App, ctx: &egui::Context, idx: usize, scale: f32) -> Option<egui::TextureId> {
+    let skey = tex_key(app, scale);
     if let Some((t, s, v)) = app.textures.get(&idx) {
         if *s == skey && *v == app.layout_version {
             return Some(t.id());
@@ -64,8 +170,10 @@ fn ensure_texture(app: &mut App, ctx: &egui::Context, idx: usize, scale: f32) ->
     }
     let page = app.layout.as_ref()?.pages.get(idx)?;
     let mut raster = app.renderer.render(page, scale);
-    if app.dark_page {
-        dark_transform(&mut raster.pixels);
+    match tint(app) {
+        1 => dark_transform(&mut raster.pixels),
+        2 => sepia_transform(&mut raster.pixels),
+        _ => {}
     }
     let img = egui::ColorImage::from_rgba_unmultiplied([raster.width as usize, raster.height as usize], &raster.pixels);
     let opts = egui::TextureOptions::LINEAR;
@@ -157,9 +265,10 @@ fn spelling_marks(app: &mut App, painter: &egui::Painter, rects: &[Rect], origin
 // Hit testing
 
 /// The topmost object under `p`: (page, object).
-fn obj_at(app: &App, rects: &[Rect], origin: egui::Pos2, p: egui::Pos2) -> Option<(usize, rusty_document_writer::layout::PageObject)> {
+fn obj_at(app: &App, pl: &Placed, origin: egui::Pos2, p: egui::Pos2) -> Option<(usize, rusty_document_writer::layout::PageObject)> {
     let layout = app.layout.as_ref()?;
-    let pi = rects.iter().position(|r| r.translate(origin.to_vec2()).contains(p))?;
+    let rects = &pl.rects;
+    let pi = pl.clips.iter().position(|r| r.translate(origin.to_vec2()).contains(p))?;
     let sr = rects[pi].translate(origin.to_vec2());
     let kk = k(app);
     let (x, y) = ((p.x - sr.left()) / kk, (p.y - sr.top()) / kk);
@@ -203,15 +312,21 @@ fn hit_line<'a>(lines: &'a [LineInfo], story_filter: &dyn Fn(&Story) -> bool, x:
     best.map(|b| b.1)
 }
 
-fn hit(app: &App, rects: &[Rect], origin: egui::Pos2, p: egui::Pos2, story: Option<&Story>) -> Option<Pos> {
+fn hit(app: &App, pl: &Placed, origin: egui::Pos2, p: egui::Pos2, story: Option<&Story>) -> Option<Pos> {
     let layout = app.layout.as_ref()?;
     let k = k(app);
-    // Nearest page vertically.
+    let rects = &pl.rects;
+    // Nearest page shown (vertically first, then across for side-by-side pages).
     let mut pi = 0;
     let mut bd = f32::MAX;
-    for (i, r) in rects.iter().enumerate() {
+    for (i, r) in pl.clips.iter().enumerate() {
         let r = r.translate(origin.to_vec2());
-        let d = if p.y < r.top() { r.top() - p.y } else if p.y > r.bottom() { p.y - r.bottom() } else { 0.0 };
+        if r.height() <= 0.0 {
+            continue;
+        }
+        let dy = if p.y < r.top() { r.top() - p.y } else if p.y > r.bottom() { p.y - r.bottom() } else { 0.0 };
+        let dx = if p.x < r.left() { r.left() - p.x } else if p.x > r.right() { p.x - r.right() } else { 0.0 };
+        let d = dy * 4.0 + dx;
         if d < bd {
             bd = d;
             pi = i;
@@ -544,29 +659,79 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         super::review_ui::side_pane(app, &mut pui, cmds);
     }
 
-    // Ruler.
-    if app.show_ruler {
+    // Ruler (Print Layout and Draft).
+    if app.show_ruler && matches!(app.view, super::views::ViewMode::Print | super::views::ViewMode::Draft) {
         let rr = Rect::from_min_max(area.left_top(), pos2(area.right(), area.top() + 22.0));
         area.min.y = rr.bottom();
         draw_ruler(app, ui, rr);
     }
 
     app.view_width = area.width();
-    let doc_focus = !app.text_focus && matches!(app.dialog, super::Dialog::None) && !app.backstage;
+    app.view_height = area.height();
+    // Web Layout, Read Mode and Outline lay the text out for the window: a new size, a new layout.
+    if app.view_geom() != app.geom {
+        app.layout_dirty = true;
+    }
+    let doc_focus = !app.text_focus && matches!(app.dialog, super::Dialog::None) && !app.backstage && ctx.input(|i| i.viewport().focused != Some(false));
     let page_h = app.layout.as_ref().and_then(|l| l.pages.first()).map(|p| p.height * 0.8).unwrap_or(600.0);
     let any_popup = egui::Popup::is_any_open(&ctx);
     if doc_focus && !any_popup {
-        handle_keys(app, ui, cmds, page_h);
+        if app.view == super::views::ViewMode::Read {
+            super::views::read_keys(app, ui, cmds);
+        } else {
+            handle_keys(app, ui, cmds, page_h);
+        }
     }
     if app.layout_dirty {
         app.ensure_layout();
     }
 
+
+    // Split: two panes over the same document, each with its own scroll position.
+    match app.split {
+        Some(f) if app.view != super::views::ViewMode::Read => {
+            let y = (area.top() + area.height() * f).round();
+            let top = Rect::from_min_max(area.left_top(), pos2(area.right(), y - 3.0));
+            let bottom = Rect::from_min_max(pos2(area.left(), y + 3.0), area.right_bottom());
+            let bar = Rect::from_min_max(pos2(area.left(), y - 3.0), pos2(area.right(), y + 3.0));
+            ui.painter().rect_filled(bar, 0.0, pal().ribbon);
+            ui.painter().hline(bar.x_range(), bar.center().y, Stroke::new(1.0, pal().sep));
+            let r = ui.interact(bar, egui::Id::NULL.with("split-bar"), Sense::drag());
+            if r.hovered() || r.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if r.dragged()
+                && let Some(p) = r.interact_pointer_pos()
+            {
+                app.split = Some(((p.y - area.top()) / area.height()).clamp(0.1, 0.9));
+            }
+            if r.double_clicked() {
+                app.split = None;
+            }
+            pane(app, ui, top, 0, cmds, doc_focus);
+            pane(app, ui, bottom, 1, cmds, doc_focus);
+        }
+        _ => pane(app, ui, area, 0, cmds, doc_focus),
+    }
+    // Any focused text field (font box, find box) owns the keyboard.
+    app.text_focus = ctx.memory(|m| m.focused().is_some());
+}
+
+/// One view of the pages: the scrolled page area with caret, selection and mouse handling.
+fn pane(app: &mut App, ui: &mut Ui, area: Rect, pane_id: usize, cmds: &mut Vec<Cmd>, doc_focus: bool) {
+    let ctx = ui.ctx().clone();
+    let active = app.active_pane == pane_id;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
     child.set_clip_rect(area);
-    let (rects, content) = page_rects(app, area.width());
-    let mut sa = egui::ScrollArea::both().auto_shrink([false, false]).id_salt("doc-scroll");
-    if let Some(y) = app.pending_scroll.take() {
+    let pl = place_pages(app, area.width(), area.height());
+    let rects = pl.rects.clone();
+    let content = pl.size;
+    let read_mode = app.view == super::views::ViewMode::Read;
+    let mut sa = egui::ScrollArea::both().auto_shrink([false, false]).id_salt(("doc-scroll", pane_id));
+    if read_mode {
+        sa = egui::ScrollArea::neither().auto_shrink([false, false]).id_salt(("doc-scroll", pane_id));
+    }
+    if active && let Some(y) = app.pending_scroll.take() {
         sa = sa.vertical_scroll_offset(y);
     }
     // Ctrl + wheel zoom.
@@ -584,7 +749,7 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         let kk = k(app);
         let scale = kk * ppp;
         let mut rendered = 0;
-        let skey = (scale * 1000.0) as u32 ^ if app.dark_page { 1 << 31 } else { 0 };
+        let skey = tex_key(app, scale);
         // While the zoom is still moving (Ctrl+wheel, slider drag) re-rasterising every
         // frame is wasted work: stretch the existing texture and render once it settles.
         if (app.zoom - app.last_zoom).abs() > f32::EPSILON {
@@ -595,14 +760,33 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         if zoom_settling {
             ctx.request_repaint_after(Duration::from_millis(160));
         }
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         let keep = viewport.expand2(vec2(0.0, viewport.height().max(400.0) * 2.0));
+        for (i, c) in pl.clips.iter().enumerate() {
+            if c.intersects(keep) && c.height() > 0.0 {
+                app.tex_keep.insert(i);
+            }
+        }
+        if pl.clips.iter().any(|c| c.left() > -1.0e5) && !pl.shadows {
+            // Web Layout / Outline / Draft: one white sheet behind the page parts.
+            let sheet = pl.clips.iter().filter(|c| c.height() > 0.0).fold(Rect::NOTHING, |a, c| a.union(*c));
+            if sheet.is_positive() {
+                painter.rect_filled(sheet.translate(origin.to_vec2()), 0.0, if tint(app) == 1 { Color32::from_gray(0x1E) } else { Color32::WHITE });
+            }
+        }
         for (i, r) in rects.iter().enumerate() {
-            if !r.intersects(viewport.expand(200.0)) {
+            let clip = pl.clips[i];
+            if !clip.intersects(viewport.expand(200.0)) || clip.height() <= 0.0 {
                 continue;
             }
-            let sr = r.translate(origin.to_vec2());
-            painter.rect_filled(sr.translate(vec2(0.0, 2.0)).expand(1.5), 0.0, Color32::from_black_alpha(90));
+            let sr = clip.translate(origin.to_vec2());
+            // The part of the page picture shown.
+            let uv = Rect::from_min_max(
+                pos2((clip.left() - r.left()) / r.width(), (clip.top() - r.top()) / r.height()),
+                pos2((clip.right() - r.left()) / r.width(), (clip.bottom() - r.top()) / r.height()),
+            );
+            if pl.shadows {
+                painter.rect_filled(sr.translate(vec2(0.0, 2.0)).expand(1.5), 0.0, Color32::from_black_alpha(90));
+            }
             let cached = app.textures.get(&i).map(|(t, s, v)| (t.id(), *s, *v));
             let up_to_date = cached.is_some_and(|(_, s, v)| v == app.layout_version && s == skey);
             let same_content = cached.is_some_and(|(_, s, v)| v == app.layout_version && (s >> 31) == (skey >> 31));
@@ -613,7 +797,7 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                         painter.image(tid, sr, uv, Color32::WHITE);
                     }
                     None => {
-                        painter.rect_filled(sr, 0.0, if app.dark_page { Color32::from_gray(0x1E) } else { Color32::WHITE });
+                        painter.rect_filled(sr, 0.0, if tint(app) == 1 { Color32::from_gray(0x1E) } else { Color32::WHITE });
                     }
                 }
                 if rendered >= 3 {
@@ -628,8 +812,22 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                 painter.image(tid, sr, uv, Color32::WHITE);
             }
         }
-        // Free page textures well outside the view (and those of pages that no longer exist).
-        app.textures.retain(|i, _| rects.get(*i).is_some_and(|r| r.intersects(keep)));
+        // Draft: a dotted line where one page ends and the next begins.
+        for (y, x0, x1) in &pl.seams {
+            let mut x = *x0;
+            while x < *x1 {
+                painter.hline((origin.x + x)..=(origin.x + (x + 2.0).min(*x1)), origin.y + y, Stroke::new(1.0, Color32::from_gray(0x80)));
+                x += 5.0;
+            }
+        }
+        // View ▸ Gridlines: the drawing grid over the text area.
+        if app.gridlines && matches!(app.view, super::views::ViewMode::Print | super::views::ViewMode::Draft) {
+            gridlines(app, &painter, &pl, origin, viewport, kk);
+        }
+        if read_mode {
+            super::views::read_overlay(app, ui, &painter, viewport.translate(origin.to_vec2()), cmds);
+            return;
+        }
 
         // Misspelled words: wavy red underline.
         if app.settings.check_spelling {
@@ -709,13 +907,13 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                 let cw = app.settings.caret_width;
                 let caret_rect = Rect::from_min_max(pos2(x - cw / 3.0, y0), pos2(x + cw * 2.0 / 3.0, y1));
                 let blink = !app.settings.caret_blink || app.caret_time.elapsed().as_millis() / 530 % 2 == 0;
-                if blink && doc_focus && !app.has_sel() {
+                if blink && doc_focus && active && !app.has_sel() && !app.mail.preview && !read_mode {
                     painter.rect_filled(caret_rect, 0.0, if app.dark_page { Color32::WHITE } else { Color32::BLACK });
                 }
                 if app.settings.caret_blink {
                     ctx.request_repaint_after(Duration::from_millis(530));
                 }
-                if app.scroll_to_caret {
+                if app.scroll_to_caret && active {
                     ui.scroll_to_rect(caret_rect.expand2(vec2(40.0, 60.0)), None);
                     app.scroll_to_caret = false;
                 }
@@ -783,7 +981,7 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             let sr = rects.get(pi)?.translate(origin.to_vec2());
             obj_handles(sr, kk, (x, y, w, h)).into_iter().find(|(_, q)| q.distance(hp) <= 7.0).map(|(m, _)| m)
         });
-        let hover_obj = ctx.pointer_hover_pos().filter(|_| resp.hovered()).and_then(|hp| obj_at(app, &rects, origin, hp));
+        let hover_obj = ctx.pointer_hover_pos().filter(|_| resp.hovered()).and_then(|hp| obj_at(app, &pl, origin, hp));
         if resp.hovered() {
             ctx.set_cursor_icon(match hover_handle {
                 Some(DragMode::Rotate) => egui::CursorIcon::Alias,
@@ -823,7 +1021,7 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                         let st = to_page(pi, press);
                         app.obj_drag = Some(ObjDrag { mode, page: pi, orig: b, rot, start: st, now: to_page(pi, p) });
                     }
-                } else if let Some((pi, o)) = obj_at(app, &rects, origin, press) {
+                } else if let Some((pi, o)) = obj_at(app, &pl, origin, press) {
                     obj_pointer = true;
                     let key = (o.path.clone(), o.off);
                     if ctx.input(|i| i.modifiers.command) && resp.clicked() && o.off < MATH_OFF {
@@ -882,7 +1080,7 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                     if inline {
                         // In line with text: it moves to where it's dropped in the text.
                         if let Some(p) = resp.interact_pointer_pos().or(ctx.pointer_latest_pos())
-                            && let Some(to) = hit(app, &rects, origin, p, Some(&Story::Body))
+                            && let Some(to) = hit(app, &pl, origin, p, Some(&Story::Body))
                         {
                             cmds.push(Cmd::ObjMoveInline(to));
                         }
@@ -895,16 +1093,19 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         }
         if obj_pointer
             && resp.double_clicked()
-            && let Some((_, o)) = resp.interact_pointer_pos().and_then(|p| obj_at(app, &rects, origin, p))
+            && let Some((_, o)) = resp.interact_pointer_pos().and_then(|p| obj_at(app, &pl, origin, p))
         {
             let is_wordart = o.off < MATH_OFF && edit::drawing_at_mut(&mut app.doc, &Story::Body, &o.path, o.off).is_some_and(|d| rusty_document_writer::wordart::read(d).is_some());
             cmds.push(if is_wordart { Cmd::EditWordArt(o.path, o.off) } else { Cmd::EditObject(o.path, o.off) });
+        }
+        if resp.clicked() || resp.drag_started() || resp.secondary_clicked() {
+            app.active_pane = pane_id;
         }
         let shift = ctx.input(|i| i.modifiers.shift);
         if let Some(p) = resp.interact_pointer_pos().filter(|_| !obj_pointer) {
             if resp.double_clicked() {
                 // In the header/footer zone: start editing it.
-                let pi = rects.iter().position(|r| r.translate(origin.to_vec2()).contains(p));
+                let pi = pl.clips.iter().position(|r| r.translate(origin.to_vec2()).contains(p));
                 let mut handled = false;
                 if let (Some(pi), Some(layout)) = (pi, app.layout.as_ref()) {
                     let page = &layout.pages[pi];
@@ -915,19 +1116,19 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                     if in_hdr || in_ftr {
                         let target = page.lines.iter().find(|l| matches!(l.story, Story::HeaderFooter(_)) && ((in_hdr && l.top < page.header_area.1) || (in_ftr && l.top >= page.footer_area.0 - 1.0))).map(|l| l.story.clone());
                         if let Some(story) = target {
-                            if let Some(pos) = hit(app, &rects, origin, p, Some(&story)) {
+                            if let Some(pos) = hit(app, &pl, origin, p, Some(&story)) {
                                 app.set_caret(pos, false);
                                 handled = true;
                             }
                         }
                     } else if app.caret.story != Story::Body {
-                        if let Some(pos) = hit(app, &rects, origin, p, None) {
+                        if let Some(pos) = hit(app, &pl, origin, p, None) {
                             app.set_caret(pos, false);
                         }
                     }
                 }
                 if !handled {
-                    if let Some(pos) = hit(app, &rects, origin, p, Some(&app.caret.story.clone())) {
+                    if let Some(pos) = hit(app, &pl, origin, p, Some(&app.caret.story.clone())) {
                         if let Some(par) = edit::para(&app.doc, &pos) {
                             let (s, e) = edit::word_at(par, pos.off);
                             app.anchor = Pos { off: s, ..pos.clone() };
@@ -937,7 +1138,7 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                 }
                 app.dragging = false;
             } else if resp.triple_clicked() {
-                if let Some(pos) = hit(app, &rects, origin, p, Some(&app.caret.story.clone())) {
+                if let Some(pos) = hit(app, &pl, origin, p, Some(&app.caret.story.clone())) {
                     let len = edit::para_len(&app.doc, &pos.story, &pos.path);
                     app.anchor = Pos { off: 0, ..pos.clone() };
                     app.caret = Pos { off: len, ..pos };
@@ -947,7 +1148,7 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                 // Body text and notes are one click apart; headers need a double-click.
                 let filter = if matches!(story, Story::HeaderFooter(_)) { Some(&story) } else { None };
                 let ctrl = ctx.input(|i| i.modifiers.command);
-                if let Some(pos) = hit(app, &rects, origin, p, filter) {
+                if let Some(pos) = hit(app, &pl, origin, p, filter) {
                     if ctrl
                         && resp.clicked()
                         && let Some((target, ..)) = rusty_document_writer::references::hyperlink_at(&app.doc, &pos)
@@ -966,7 +1167,7 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                 app.text_focus = false;
             } else if resp.dragged() && app.dragging {
                 let story = app.caret.story.clone();
-                if let Some(pos) = hit(app, &rects, origin, p, Some(&story)) {
+                if let Some(pos) = hit(app, &pl, origin, p, Some(&story)) {
                     app.caret = pos;
                 }
                 // Auto-scroll when dragging near the edges.
@@ -977,12 +1178,15 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         }
         // Comments beside the pages.
         let screen: Vec<Rect> = rects.iter().map(|r| r.translate(origin.to_vec2())).collect();
+        let balloons = matches!(app.view, super::views::ViewMode::Print | super::views::ViewMode::Draft);
         let y_of = |app: &App, pos: &Pos| -> Option<(usize, f32, f32)> {
             let (pi, l) = app.locate(pos)?;
             let r = screen.get(pi)?;
             Some((pi, r.top() + l.top * kk, r.left() + l.caret_x(pos.off) * kk))
         };
-        super::review_ui::balloons(app, ui, &screen, &y_of, cmds);
+        if balloons {
+            super::review_ui::balloons(app, ui, &screen, &y_of, cmds);
+        }
 
         // Right-click: spelling suggestions and common commands.
         if resp.secondary_clicked()
@@ -990,7 +1194,7 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         {
             {
                 let filter = if matches!(app.caret.story, Story::HeaderFooter(_)) { Some(app.caret.story.clone()) } else { None };
-                if let Some(pos) = hit(app, &rects, origin, p, filter.as_ref()) {
+                if let Some(pos) = hit(app, &pl, origin, p, filter.as_ref()) {
                     let (a, b) = app.sel();
                     let inside = app.has_sel() && pos.story == a.story && pos.cmp_doc(&a) != std::cmp::Ordering::Less && pos.cmp_doc(&b) != std::cmp::Ordering::Greater;
                     if !inside {
@@ -1062,8 +1266,57 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             app.update_toolbar();
         }
     });
-    // Any focused text field (font box, find box) owns the keyboard.
-    app.text_focus = ctx.memory(|m| m.focused().is_some());
+}
+
+/// The document in another window (View ▸ New Window): the pages only, editable.
+pub fn window_area(app: &mut App, ui: &mut Ui, pane_id: usize, cmds: &mut Vec<Cmd>) {
+    let area = ui.max_rect();
+    let ctx = ui.ctx().clone();
+    let focused = ctx.input(|i| i.viewport().focused == Some(true));
+    if focused {
+        app.active_pane = pane_id;
+    }
+    let doc_focus = focused && !app.text_focus && matches!(app.dialog, super::Dialog::None) && !app.backstage;
+    if doc_focus && !egui::Popup::is_any_open(&ctx) && app.view != super::views::ViewMode::Read {
+        let page_h = app.layout.as_ref().and_then(|l| l.pages.first()).map(|p| p.height * 0.8).unwrap_or(600.0);
+        handle_keys(app, ui, cmds, page_h);
+    }
+    if app.layout_dirty {
+        app.ensure_layout();
+    }
+    pane(app, ui, area, pane_id, cmds, doc_focus);
+}
+
+/// View ▸ Gridlines: the drawing grid (from the document's settings) inside the margins.
+fn gridlines(app: &App, painter: &egui::Painter, pl: &Placed, origin: egui::Pos2, viewport: Rect, kk: f32) {
+    let Some(layout) = app.layout.as_ref() else { return };
+    let (gx, gy) = app.grid_spacing;
+    let col = if tint(app) == 1 { Color32::from_rgba_unmultiplied(0x90, 0x90, 0x90, 0x50) } else { Color32::from_rgba_unmultiplied(0x80, 0xA0, 0xC8, 0x60) };
+    for (i, page) in layout.pages.iter().enumerate() {
+        let (r, c) = (pl.rects[i], pl.clips[i]);
+        if !c.intersects(viewport) {
+            continue;
+        }
+        let (r, c) = (r.translate(origin.to_vec2()), c.translate(origin.to_vec2()));
+        let (mt, mr, mb, ml) = page.margins;
+        let area = Rect::from_min_max(pos2(r.left() + ml * kk, r.top() + mt * kk), pos2(r.right() - mr * kk, r.bottom() - mb * kk)).intersect(c);
+        if !area.is_positive() {
+            continue;
+        }
+        let top = r.top() + mt * kk;
+        let mut y = top;
+        while y <= area.bottom() + 0.5 {
+            if y >= area.top() {
+                painter.hline(area.x_range(), y.round() + 0.5, Stroke::new(1.0, col));
+            }
+            y += gy * kk;
+        }
+        let mut x = r.left() + ml * kk;
+        while x <= area.right() + 0.5 {
+            painter.vline(x.round() + 0.5, area.y_range(), Stroke::new(1.0, col));
+            x += gx * kk;
+        }
+    }
 }
 
 fn draw_ruler(app: &App, ui: &Ui, rr: Rect) {

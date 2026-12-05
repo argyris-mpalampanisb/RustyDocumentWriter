@@ -3,7 +3,11 @@
 mod app;
 
 fn main() -> eframe::Result<()> {
-    let open = std::env::args().nth(1).map(std::path::PathBuf::from);
+    // `--untitled file.docx`: open a file as a new unsaved document (Mailings opens merged
+    // documents and label sheets this way) and delete it.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let untitled = args.first().is_some_and(|a| a == "--untitled");
+    let open = args.get(usize::from(untitled)).map(std::path::PathBuf::from);
     let icon = {
         // A simple generated window icon (violet "page").
         let mut rgba = vec![0u8; 32 * 32 * 4];
@@ -31,5 +35,5 @@ fn main() -> eframe::Result<()> {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native("RustyDocumentWriter", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open)))))
+    eframe::run_native("RustyDocumentWriter", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, untitled)))))
 }

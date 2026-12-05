@@ -13,6 +13,7 @@ enum Page {
     Info,
     Theme,
     Options,
+    Print,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
@@ -25,6 +26,10 @@ pub fn show(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     p.rect_filled(content, 0.0, pal().backstage);
     let id = egui::Id::NULL.with("backstage-page");
     let mut page: Page = ui.data(|d| d.get_temp(id)).unwrap_or(Page::Home);
+    if app.print.open {
+        page = Page::Print;
+        app.print.open = false;
+    }
 
     let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(side.shrink2(vec2(0.0, 10.0))));
     let item = |ui: &mut Ui, label: &str, icon: Option<Icon>, selected: bool| -> bool {
@@ -73,8 +78,9 @@ pub fn show(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         cmds.push(Cmd::SaveAs);
         app.backstage = false;
     }
-    if item(&mut sui, "Print", None, false) {
-        cmds.push(Cmd::Unsupported("Print"));
+    if item(&mut sui, "Print", None, page == Page::Print) {
+        page = Page::Print;
+        app.print.printers = None;
     }
     if item(&mut sui, "Export", None, false) {
         cmds.push(Cmd::Export);
@@ -116,6 +122,7 @@ pub fn show(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             recent_list(app, &mut cui, cmds);
         }
         Page::Theme => theme_page(app, &mut cui),
+        Page::Print => super::print_ui::page(app, &mut cui, cmds),
         Page::Options => options_page(app, &mut cui),
         Page::Info => {
             cui.label(egui::RichText::new(tr("Info")).size(26.0).color(pal().text));

@@ -10,6 +10,9 @@ mod objects_ui;
 mod icons;
 mod ribbon;
 mod wordart_ui;
+mod views;
+mod mailings_ui;
+mod print_ui;
 pub mod theme;
 mod files;
 pub mod i18n;
@@ -42,6 +45,8 @@ pub enum Tab {
     Review,
     View,
     Help,
+    /// Shown first while in the Outline view.
+    Outlining,
 }
 
 impl Tab {
@@ -57,6 +62,7 @@ impl Tab {
             Tab::Review => "Review",
             Tab::View => "View",
             Tab::Help => "Help",
+            Tab::Outlining => "Outlining",
         }
     }
 }
@@ -288,6 +294,26 @@ pub enum Cmd {
     ApplyCompare(PathBuf, PathBuf, String),
     ProtectDialog,
     ApplyProtection(Option<(String, String)>),
+    // View
+    SetView(views::ViewMode),
+    MultiPage,
+    ToggleGridlines,
+    NewWindow,
+    ArrangeAll,
+    Split,
+    /// Bring a window to the front (0 = the main one).
+    FocusWindow(usize),
+    /// Outline level (`None` = body text) for the selection; `true` = demote to body text.
+    OutlineLevel(Option<u8>),
+    /// Promote (true) or demote one level.
+    OutlinePromote(bool),
+    OutlineMove(bool),
+    OutlineExpand(bool),
+    OutlineShowLevel(u8),
+    // Print
+    Print,
+    // Mailings
+    Mail(mailings_ui::MailCmd),
 }
 
 /// A paragraph's spelling results are keyed by (story, path, hash of its text).
@@ -436,6 +462,27 @@ pub struct App {
     pub settings: settings::Settings,
     /// Ribbon shown temporarily while collapsed (a tab was clicked).
     pub ribbon_peek: bool,
+    // View
+    pub view: views::ViewMode,
+    pub read: views::ReadState,
+    pub outline: layout::OutlineView,
+    pub multi_page: bool,
+    pub gridlines: bool,
+    pub grid_spacing: (f32, f32),
+    /// Split: where the panes meet (fraction of the height).
+    pub split: Option<f32>,
+    /// The pane that follows the caret (0/1 = split panes, 10+ = other windows).
+    pub active_pane: usize,
+    /// Other windows on this document (View ▸ New Window).
+    pub windows: Vec<u32>,
+    pub next_window: u32,
+    pub view_height: f32,
+    /// The view geometry the current layout was made for.
+    pub geom: Option<layout::ViewGeom>,
+    /// Page textures used this frame (the others are freed).
+    pub tex_keep: std::collections::HashSet<usize>,
+    pub print: print_ui::PrintState,
+    pub mail: mailings_ui::MailState,
 }
 
 fn recent_path() -> Option<PathBuf> {
@@ -443,7 +490,7 @@ fn recent_path() -> Option<PathBuf> {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>, untitled: bool) -> App {
         let icon_font = theme::install(&cc.egui_ctx);
         let fonts = Arc::new(FontDb::load_system());
         let mut font_names: Vec<String> = fonts.family_names().iter().map(|f| fonts.display_family(f)).collect();
@@ -538,10 +585,35 @@ impl App {
             job: None,
             settings,
             ribbon_peek: false,
+            view: views::ViewMode::Print,
+            read: views::ReadState::default(),
+            outline: layout::OutlineView::default(),
+            multi_page: false,
+            gridlines: false,
+            grid_spacing: (9.0, 9.0),
+            split: None,
+            active_pane: 0,
+            windows: Vec::new(),
+            next_window: 1,
+            view_height: 700.0,
+            geom: None,
+            tex_keep: std::collections::HashSet::new(),
+            print: print_ui::PrintState::default(),
+            mail: mailings_ui::MailState::default(),
         };
         app.settings.apply(&cc.egui_ctx);
         if let Some(p) = open {
             app.open_path(&p);
+            if untitled {
+                // A merged document or label sheet from another window: a new, unsaved document.
+                app.doc.path = None;
+                app.modified = true;
+                app.remove_recent(&std::fs::canonicalize(&p).unwrap_or(p.clone()));
+                let _ = std::fs::remove_file(&p);
+                if let Some(dir) = p.parent() {
+                    let _ = std::fs::remove_dir(dir);
+                }
+            }
         }
         app
     }
@@ -552,14 +624,26 @@ impl App {
         if !self.layout_dirty && self.layout.is_some() {
             return;
         }
-        let opts = LayoutOptions { show_marks: self.show_marks, markup: self.markup, show_comments: self.show_comments };
+        let geom = self.view_geom();
+        let opts = LayoutOptions {
+            show_marks: self.show_marks,
+            markup: self.markup,
+            show_comments: self.show_comments,
+            view: geom.clone(),
+            outline: (self.view == views::ViewMode::Outline).then(|| self.outline.clone()),
+            highlight_merge: self.mail.highlight && !self.mail.preview,
+        };
         self.doc.author = self.settings.user_name.clone();
-        self.layout = Some(layout::layout_document(&self.doc, &self.fonts, &opts));
+        // Mailings ▸ Preview Results shows the merged text of the current recipient.
+        let preview = if self.mail.preview { self.mail.preview_doc(&self.doc) } else { None };
+        self.layout = Some(layout::layout_document(preview.as_ref().unwrap_or(&self.doc), &self.fonts, &opts));
+        self.geom = geom;
         self.layout_dirty = false;
         self.layout_version += 1;
         self.caret = edit::clamp(&self.doc, &self.caret);
         self.anchor = edit::clamp(&self.doc, &self.anchor);
         self.update_toolbar();
+        views::outline_visible_caret(self);
     }
 
     pub fn invalidate(&mut self) {
@@ -937,6 +1021,8 @@ impl App {
         self.backstage = false;
         self.pending_scroll = Some(0.0);
         self.pending_rpr = None;
+        self.mail_after_load();
+        self.outline.collapsed.clear();
     }
 
     fn push_recent(&mut self, p: &Path) {
@@ -1392,6 +1478,7 @@ impl App {
             }
             Cmd::Zoom(z) => self.zoom = z.clamp(0.1, 5.0),
             Cmd::ZoomOnePage | Cmd::ZoomPageWidth => {
+                self.multi_page = false;
                 if let Some(p) = self.layout.as_ref().and_then(|l| l.pages.first()) {
                     let k = 96.0 / 72.0;
                     self.zoom = if matches!(cmd, Cmd::ZoomPageWidth) {
@@ -1496,6 +1583,56 @@ impl App {
                 )
             }
             Cmd::InsertPictureBytes(bytes, ext, name, w, h) => self.insert_picture(bytes, &ext, &name, w, h),
+            Cmd::SetView(v) => self.set_view(v),
+            Cmd::MultiPage => {
+                self.multi_page = !self.multi_page;
+                if self.multi_page {
+                    // Two pages side by side.
+                    if let Some(p) = self.layout.as_ref().and_then(|l| l.pages.first()) {
+                        let k = 96.0 / 72.0;
+                        self.zoom = (((self.view_width - 40.0 - PAGE_GAP_PX) / 2.0) / (p.width * k)).min((self.view_height - 40.0) / (p.height * k)).clamp(0.1, 5.0);
+                    }
+                    if self.view != views::ViewMode::Print {
+                        self.set_view(views::ViewMode::Print);
+                    }
+                }
+            }
+            Cmd::ToggleGridlines => {
+                self.gridlines = !self.gridlines;
+                if self.gridlines {
+                    self.read_grid_spacing();
+                }
+            }
+            Cmd::NewWindow => {
+                self.windows.push(self.next_window);
+                self.next_window += 1;
+            }
+            Cmd::ArrangeAll => self.arrange_all(ctx),
+            Cmd::Split => {
+                self.split = if self.split.is_some() { None } else { Some(0.5) };
+                self.active_pane = 0;
+            }
+            Cmd::FocusWindow(w) => {
+                let id = if w == 0 { egui::ViewportId::ROOT } else { window_id(w as u32) };
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
+            }
+            Cmd::OutlineLevel(l) => self.outline_set_level(&move |_| l),
+            Cmd::OutlinePromote(up) => self.outline_set_level(&move |cur| match (cur, up) {
+                (Some(l), true) => Some(l.saturating_sub(1)),
+                (None, true) => Some(8),
+                (Some(l), false) if l < 8 => Some(l + 1),
+                (Some(_), false) => None,
+                (None, false) => None,
+            }),
+            Cmd::OutlineMove(up) => self.outline_move(up),
+            Cmd::OutlineExpand(on) => self.outline_expand(on),
+            Cmd::OutlineShowLevel(l) => {
+                self.outline.level = l;
+                self.layout_dirty = true;
+            }
+            Cmd::Print => self.print_now(),
+            Cmd::Mail(m) => self.run_mail(m, ctx),
             Cmd::Unsupported(what) => {
                 self.dialog = Dialog::Message(tr("Not available yet").into(), tf("“{}” isn't implemented in this version of RustyDocumentWriter yet. Any existing content of this kind in your documents is preserved when you save.", &[&tr(what)]))
             }
@@ -1527,6 +1664,53 @@ impl App {
         let n = self.doc.word_count();
         self.word_cache.set((self.layout_version, n));
         n
+    }
+}
+
+/// Space between pages side by side (screen pixels), as in the page view.
+const PAGE_GAP_PX: f32 = 16.0;
+
+fn window_id(n: u32) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("doc-window", n))
+}
+
+impl App {
+    /// View ▸ New Window: every other window shows the same document, editable.
+    fn other_windows(&mut self, ctx: &egui::Context, title: &str, cmds: &mut Vec<Cmd>) {
+        let mut closed = Vec::new();
+        let total = self.windows.len() + 1;
+        for (n, w) in self.windows.clone().into_iter().enumerate() {
+            let name = format!("{}:{} - RustyDocumentWriter", title.trim_end_matches(" - RustyDocumentWriter"), n + 2);
+            let builder = egui::ViewportBuilder::default().with_title(name).with_inner_size([900.0, 720.0]).with_min_inner_size([320.0, 240.0]);
+            let pane = 10 + w as usize;
+            ctx.show_viewport_immediate(window_id(w), builder, |ui, _class| {
+                egui::Frame::new().fill(theme::pal().canvas).show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    canvas::window_area(self, ui, pane, cmds);
+                });
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
+                    closed.push(w);
+                }
+            });
+        }
+        self.windows.retain(|w| !closed.contains(w));
+        if closed.iter().any(|w| self.active_pane == 10 + *w as usize) {
+            self.active_pane = 0;
+        }
+        let _ = total;
+    }
+
+    /// View ▸ Arrange All: the windows one above the other, filling the screen.
+    fn arrange_all(&mut self, ctx: &egui::Context) {
+        let Some(size) = ctx.input(|i| i.viewport().monitor_size) else { return };
+        let ids: Vec<egui::ViewportId> = std::iter::once(egui::ViewportId::ROOT).chain(self.windows.iter().map(|w| window_id(*w))).collect();
+        let h = (size.y / ids.len() as f32).floor();
+        for (i, id) in ids.iter().enumerate() {
+            ctx.send_viewport_cmd_to(*id, egui::ViewportCommand::Maximized(false));
+            ctx.send_viewport_cmd_to(*id, egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(*id, egui::ViewportCommand::OuterPosition(egui::pos2(0.0, h * i as f32)));
+            ctx.send_viewport_cmd_to(*id, egui::ViewportCommand::InnerSize(egui::vec2(size.x, (h - 40.0).max(200.0))));
+        }
     }
 }
 
@@ -1569,12 +1753,24 @@ impl eframe::App for App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F1)) {
             cmds.push(Cmd::ToggleRibbon);
         }
+        // Ctrl+P: File ▸ Print.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P)) {
+            self.backstage = true;
+            self.print.open = true;
+            self.print.printers = None;
+        }
 
         egui::Frame::new().fill(theme::pal().canvas).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ribbon::window_chrome(self, ui, &title, &mut cmds);
             if self.backstage {
                 backstage::show(self, ui, &mut cmds);
+            } else if self.view == views::ViewMode::Read {
+                views::read_bar(self, ui, &mut cmds);
+                if self.settings.show_status_bar {
+                    ribbon::status_bar(self, ui, &mut cmds);
+                }
+                canvas::document_area(self, ui, &mut cmds);
             } else {
                 ribbon::tabs_row(self, ui, &mut cmds);
                 if !self.settings.ribbon_collapsed || self.ribbon_peek {
@@ -1587,6 +1783,13 @@ impl eframe::App for App {
             }
         });
         ribbon::resize_edges(&ctx);
+        self.other_windows(&ctx, &title, &mut cmds);
+        // Free page pictures no view used this frame.
+        let keep = std::mem::take(&mut self.tex_keep);
+        if !self.backstage || self.print.preview_used {
+            self.textures.retain(|i, _| keep.contains(i));
+        }
+        self.print.preview_used = false;
         self.poll_job(&ctx);
         self.dialogs(&ctx, &mut cmds);
         wordart_ui::dialog(self, &ctx, &mut cmds);
@@ -1594,6 +1797,7 @@ impl eframe::App for App {
         refs_ui::dialog(self, &ctx, &mut cmds);
         objects_ui::dialog(self, &ctx, &mut cmds);
         review_ui::dialog(self, &ctx, &mut cmds);
+        mailings_ui::dialog(self, &ctx, &mut cmds);
         if review_ui::reading(self) {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
