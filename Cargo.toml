@@ -3,7 +3,7 @@ name = "rusty-document-writer"
 version = "0.2.5"
 edition = "2024"
 description = "Open-source word processor built around faithful DOCX layout"
-license = "GPL-3.0-or-later"
+license = "MIT"
 default-run = "rusty-document-writer"
 
 [lib]
