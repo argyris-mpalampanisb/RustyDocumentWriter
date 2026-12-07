@@ -107,6 +107,68 @@ fn fill(template: &str, args: &[&dyn Display]) -> String {
     out
 }
 
+/// Templates of messages the library hands to the interface in English (errors, warnings), as
+/// `tf` templates: `{}` stands for a value (a file name, an error from the system…).
+const MESSAGE_TEMPLATES: &[&str] = &[
+    "Cannot read {}: {}",
+    "Cannot open {}: {}",
+    "Cannot write {}: {}",
+    "Cannot create {}: {}",
+    "PDF export failed: {}",
+    "Not a valid DOCX (zip) file: {}",
+    "Not a readable Excel workbook: {}",
+    "Cannot start LibreOffice ({}): {}",
+    "LibreOffice could not convert {} ({}; exit status {}).",
+    "“{}” isn't a page number",
+    "There's no page {} (the document has {})",
+    "The recipient list has no field “{}”.",
+    "The print command failed ({})",
+    "Missing or invalid main document part '{}'",
+    "{} is a {}, not a Word document.",
+    "{} (os error {})",
+];
+
+/// The values of `msg` if it was made from `template` (`{}` matches anything, shortest first).
+fn match_template<'a>(template: &str, msg: &'a str) -> Option<Vec<&'a str>> {
+    let parts: Vec<&str> = template.split("{}").collect();
+    let mut rest = msg.strip_prefix(parts[0])?;
+    let mut vals = Vec::new();
+    for (k, lit) in parts.iter().enumerate().skip(1) {
+        if k == parts.len() - 1 {
+            vals.push(rest.strip_suffix(lit)?);
+            rest = "";
+        } else {
+            let at = rest.find(lit)?;
+            vals.push(&rest[..at]);
+            rest = &rest[at + lit.len()..];
+        }
+    }
+    rest.is_empty().then_some(vals)
+}
+
+/// Translate a message that came from the library (or the system) in English: a known message,
+/// or one made from a known template, whose values are translated in turn (an OS error inside a
+/// "Cannot read" message). Anything else is returned as it is.
+pub fn tr_msg(msg: &str) -> String {
+    if current() == Lang::En {
+        return msg.to_string();
+    }
+    if msg.contains('\n') {
+        return msg.lines().map(tr_msg).collect::<Vec<_>>().join("\n");
+    }
+    if let Some(g) = greek().get(msg) {
+        return g.to_string();
+    }
+    for t in MESSAGE_TEMPLATES {
+        if let Some(vals) = match_template(t, msg) {
+            let vals: Vec<String> = vals.iter().map(|v| tr_msg(v)).collect();
+            let args: Vec<&dyn Display> = vals.iter().map(|v| v as &dyn Display).collect();
+            return fill(tr(t), &args);
+        }
+    }
+    msg.to_string()
+}
+
 /// English → Greek.
 pub const EL: &[(&str, &str)] = &[
     // Ribbon tabs and title bar
@@ -121,6 +183,7 @@ pub const EL: &[(&str, &str)] = &[
     ("View", "Προβολή"),
     ("Help", "Βοήθεια"),
     ("Share", "Κοινή χρήση"),
+    ("More tabs", "Περισσότερες καρτέλες"),
     ("Save a copy to share", "Αποθήκευση αντιγράφου για κοινή χρήση"),
     ("Keep the ribbon open (Ctrl+F1)", "Μόνιμη εμφάνιση της κορδέλας (Ctrl+F1)"),
     ("Collapse the ribbon (Ctrl+F1)", "Σύμπτυξη της κορδέλας (Ctrl+F1)"),
@@ -1391,6 +1454,81 @@ pub const EL: &[(&str, &str)] = &[
     ("text data", "δεδομένα κειμένου"),
     ("date", "ημερομηνία"),
     ("The document contains macros (VBA project)", "Το έγγραφο περιέχει μακροεντολές (έργο VBA)"),
+    // WordArt Transform (layout::warp::PRESETS).
+    ("Transform", "Μετασχηματισμός"),
+    ("No Transform", "Χωρίς μετασχηματισμό"),
+    ("Follow Path", "Ακολουθία διαδρομής"),
+    ("Warp", "Στρέβλωση"),
+    ("Arch", "Αψίδα"),
+    ("Arch: Down", "Αψίδα: Κάτω"),
+    ("Circle", "Κύκλος"),
+    ("Stop", "Στοπ"),
+    ("Triangle: Up", "Τρίγωνο: Επάνω"),
+    ("Triangle: Down", "Τρίγωνο: Κάτω"),
+    ("Chevron: Up", "Σιρίτι: Επάνω"),
+    ("Chevron: Down", "Σιρίτι: Κάτω"),
+    ("Arch: Up (Pour)", "Αψίδα: Επάνω (Γέμισμα)"),
+    ("Arch: Down (Pour)", "Αψίδα: Κάτω (Γέμισμα)"),
+    ("Circle (Pour)", "Κύκλος (Γέμισμα)"),
+    ("Curve: Up", "Καμπύλη: Επάνω"),
+    ("Curve: Down", "Καμπύλη: Κάτω"),
+    ("Can: Up", "Κύλινδρος: Επάνω"),
+    ("Can: Down", "Κύλινδρος: Κάτω"),
+    ("Wave: Down", "Κύμα: Κάτω"),
+    ("Wave: Up", "Κύμα: Επάνω"),
+    ("Double Wave: Down", "Διπλό κύμα: Κάτω"),
+    ("Double Wave: Up", "Διπλό κύμα: Επάνω"),
+    ("Inflate", "Διόγκωση"),
+    ("Deflate", "Συρρίκνωση"),
+    ("Inflate: Bottom", "Διόγκωση: Κάτω"),
+    ("Deflate: Bottom", "Συρρίκνωση: Κάτω"),
+    ("Inflate: Top", "Διόγκωση: Επάνω"),
+    ("Deflate: Top", "Συρρίκνωση: Επάνω"),
+    ("Deflate: Inflate", "Συρρίκνωση: Διόγκωση"),
+    ("Fade: Right", "Σβήσιμο: Δεξιά"),
+    ("Fade: Left", "Σβήσιμο: Αριστερά"),
+    ("Fade: Up", "Σβήσιμο: Επάνω"),
+    ("Fade: Down", "Σβήσιμο: Κάτω"),
+    ("Slant: Up", "Κλίση: Επάνω"),
+    ("Slant: Down", "Κλίση: Κάτω"),
+    ("Cascade: Up", "Κλιμάκωση: Επάνω"),
+    ("Cascade: Down", "Κλιμάκωση: Κάτω"),
+    // Library and system messages (tr_msg), default document names.
+    ("Document1", "Έγγραφο1"),
+    ("Compare Result", "Αποτέλεσμα σύγκρισης"),
+    ("Cannot read {}: {}", "Δεν είναι δυνατή η ανάγνωση του {}: {}"),
+    ("Cannot open {}: {}", "Δεν είναι δυνατό το άνοιγμα του {}: {}"),
+    ("Cannot create {}: {}", "Δεν είναι δυνατή η δημιουργία του {}: {}"),
+    ("PDF export failed: {}", "Η εξαγωγή PDF απέτυχε: {}"),
+    ("Not a valid DOCX (zip) file: {}", "Δεν είναι έγκυρο αρχείο DOCX (zip): {}"),
+    ("Not a readable Excel workbook: {}", "Δεν είναι αναγνώσιμο βιβλίο εργασίας του Excel: {}"),
+    ("Cannot start LibreOffice ({}): {}", "Δεν είναι δυνατή η εκκίνηση του LibreOffice ({}): {}"),
+    ("LibreOffice could not convert {} ({}; exit status {}).", "Το LibreOffice δεν μπόρεσε να μετατρέψει το {} ({}· κωδικός εξόδου {})."),
+    ("“{}” isn't a page number", "Το «{}» δεν είναι αριθμός σελίδας"),
+    ("There's no page {} (the document has {})", "Δεν υπάρχει σελίδα {} (το έγγραφο έχει {})"),
+    ("The recipient list has no field “{}”.", "Η λίστα παραληπτών δεν έχει πεδίο «{}»."),
+    ("The print command failed ({})", "Η εντολή εκτύπωσης απέτυχε ({})"),
+    ("Missing or invalid main document part '{}'", "Το κύριο τμήμα του εγγράφου «{}» λείπει ή δεν είναι έγκυρο"),
+    ("{} is a {}, not a Word document.", "Το {} είναι {}, όχι έγγραφο του Word."),
+    ("{} (os error {})", "{} (σφάλμα συστήματος {})"),
+    ("styles part missing or invalid", "Το τμήμα των στυλ λείπει ή δεν είναι έγκυρο"),
+    ("This document is password-protected. Remove the password in Word (File ▸ Info ▸ Protect Document) and open it again.", "Αυτό το έγγραφο προστατεύεται με κωδικό πρόσβασης. Καταργήστε τον κωδικό στο Word (Αρχείο ▸ Πληροφορίες ▸ Προστασία εγγράφου) και ανοίξτε το ξανά."),
+    ("LibreOffice took more than two minutes and was stopped.", "Το LibreOffice χρειάστηκε περισσότερο από δύο λεπτά και σταμάτησε."),
+    ("The list is empty: the first row should name the fields (First Name, Last Name…).", "Η λίστα είναι κενή: η πρώτη γραμμή πρέπει να ονομάζει τα πεδία (Όνομα, Επώνυμο…)."),
+    ("That document has no table to take the recipients from.", "Αυτό το έγγραφο δεν έχει πίνακα από τον οποίο να ληφθούν οι παραλήπτες."),
+    ("Type the pages to print, such as 1-3, 5", "Πληκτρολογήστε τις σελίδες προς εκτύπωση, π.χ. 1-3, 5"),
+    ("No such file or directory", "Δεν υπάρχει τέτοιο αρχείο ή φάκελος"),
+    ("Permission denied", "Δεν επιτρέπεται η πρόσβαση"),
+    ("Is a directory", "Είναι φάκελος"),
+    ("Not a directory", "Δεν είναι φάκελος"),
+    ("File exists", "Το αρχείο υπάρχει ήδη"),
+    ("No space left on device", "Δεν υπάρχει ελεύθερος χώρος στη συσκευή"),
+    ("Read-only file system", "Σύστημα αρχείων μόνο για ανάγνωση"),
+    ("Disk quota exceeded", "Υπέρβαση ορίου χώρου στον δίσκο"),
+    ("Device or resource busy", "Η συσκευή ή ο πόρος είναι απασχολημένος"),
+    ("Input/output error", "Σφάλμα εισόδου/εξόδου"),
+    ("File name too long", "Το όνομα του αρχείου είναι πολύ μεγάλο"),
+    ("entity not found", "δεν βρέθηκε"),
 ];
 
 #[cfg(test)]
@@ -1455,10 +1593,27 @@ mod tests {
             .chain(rusty_document_writer::inserts::PROPERTIES.iter().map(|k| k.0))
             .chain(rusty_document_writer::inserts::HF_DESIGNS.iter().map(|k| k.1))
             .chain(rusty_document_writer::math::GALLERY.iter().map(|k| k.0))
-            .chain(["Picture", "Chart", "Group", "Text Box", "Shape"]);
+            .chain(rusty_document_writer::layout::warp::PRESETS.iter().map(|k| k.1))
+            .chain(MESSAGE_TEMPLATES.iter().copied())
+            .chain(["Picture", "Chart", "Group", "Text Box", "Shape", "Document1", "Compare Result"]);
         for n in names {
             assert!(greek().contains_key(n), "no Greek for {n:?}");
         }
+    }
+
+    /// Messages from the library and the system come out in Greek, values kept; anything
+    /// unknown stays as it is.
+    #[test]
+    fn library_messages_are_translated() {
+        let io = std::io::Error::from_raw_os_error(2).to_string();
+        let msg = format!("Cannot read /tmp/a.docx: {io}");
+        assert_eq!(tr_msg(&msg), msg, "English stays");
+        in_greek(|| {
+            assert_eq!(tr_msg(&msg), "Δεν είναι δυνατή η ανάγνωση του /tmp/a.docx: Δεν υπάρχει τέτοιο αρχείο ή φάκελος (σφάλμα συστήματος 2)");
+            assert_eq!(tr_msg("There's no page 9 (the document has 3)"), "Δεν υπάρχει σελίδα 9 (το έγγραφο έχει 3)");
+            assert_eq!(tr_msg("styles part missing or invalid\nThe recipient list has no field “Town”."), "Το τμήμα των στυλ λείπει ή δεν είναι έγκυρο\nΗ λίστα παραληπτών δεν έχει πεδίο «Town».");
+            assert_eq!(tr_msg("zip: something odd"), "zip: something odd");
+        });
     }
 
     /// Every interface string in `src/app` is either translated or deliberately left

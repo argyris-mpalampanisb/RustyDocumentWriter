@@ -128,7 +128,7 @@ pub fn show(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             cui.label(egui::RichText::new(tr("Info")).size(26.0).color(pal().text));
             cui.add_space(12.0);
             let path = app.doc.path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| tr("Not saved yet").into());
-            cui.label(egui::RichText::new(app.doc.title()).size(18.0).color(pal().text));
+            cui.label(egui::RichText::new(app.doc_title()).size(18.0).color(pal().text));
             cui.label(egui::RichText::new(path).color(pal().text_dim));
             cui.add_space(16.0);
             let pages = app.layout.as_ref().map(|l| l.pages.len()).unwrap_or(0);
@@ -165,7 +165,7 @@ pub fn show(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             if !app.doc.warnings.is_empty() {
                 cui.add_space(12.0);
                 for w in &app.doc.warnings {
-                    cui.colored_label(Color32::from_rgb(0xF0, 0xA0, 0x40), w);
+                    cui.colored_label(Color32::from_rgb(0xF0, 0xA0, 0x40), super::i18n::tr_msg(w));
                 }
             }
         }
@@ -458,7 +458,7 @@ fn options_page(app: &mut App, ui: &mut Ui) {
         let where_ = super::recovery::dir().map(|d| d.display().to_string()).unwrap_or_default();
         ui.label(egui::RichText::new(tf("While a document has unsaved changes, a copy is kept in {} (on this computer only). If RustyDocumentWriter closes unexpectedly, the next start offers it back.", &[&where_])).small().color(pal().text_dim));
         if let Some(e) = &app.recovery.error {
-            ui.colored_label(Color32::from_rgb(0xF0, 0xA0, 0x40), tf("The last AutoRecover copy couldn't be written: {}", &[e]));
+            ui.colored_label(Color32::from_rgb(0xF0, 0xA0, 0x40), tf("The last AutoRecover copy couldn't be written: {}", &[&super::i18n::tr_msg(e)]));
         }
         ui.add_space(6.0);
         ui.checkbox(&mut s.autosave, tr("AutoSave: save changes to the document's file automatically (also the switch in the title bar)"));

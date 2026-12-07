@@ -12,7 +12,8 @@ pub enum DrawKind {
     Image { key: String, data: Arc<Vec<u8>>, crop: [f32; 4] },
     /// A DrawingML shape: preset geometry (`rect`, `ellipse`, `roundRect`, `rightArrow`…),
     /// fill, outline (with arrow heads at the start/end of lines) and text.
-    Shape { fill: Option<Color>, line: Option<(Color, f32)>, text: Vec<Block>, insets: [f32; 4], geom: String, v_anchor: String, arrows: (bool, bool) },
+    /// `warp`: the text's `a:prstTxWarp` preset (WordArt Transform), "" for none.
+    Shape { fill: Option<Color>, line: Option<(Color, f32)>, text: Vec<Block>, insets: [f32; 4], geom: String, v_anchor: String, arrows: (bool, bool), warp: String },
     /// Shapes and pictures laid out together (a group, or a SmartArt drawing): each with
     /// its offset in the group's box.
     Group(Vec<(DrawingObj, f32, f32)>),
@@ -284,9 +285,10 @@ fn parse_shape(sp: &Element, tc: &crate::props::ThemeCtx) -> Member {
     let ins = |n: &str, d: f32| body.and_then(|b| b.attr(n)).map(|v| emu(Some(v))).unwrap_or(d);
     let insets = [ins("lIns", 7.2), ins("tIns", 3.6), ins("rIns", 7.2), ins("bIns", 3.6)];
     let v_anchor = body.and_then(|b| b.attr("anchor")).unwrap_or("t").to_string();
+    let warp = body.and_then(|b| b.child_local("prstTxWarp")).and_then(|w| w.attr("prst")).unwrap_or("").to_string();
     let xf = xfrm(sppr.and_then(|s| s.child_local("xfrm")));
     let (rect, rot, flip) = xf.map(|x| (Some(x.0), x.1, x.2)).unwrap_or((None, 0.0, (false, false)));
-    (DrawKind::Shape { fill, line, text, insets, geom, v_anchor, arrows }, rect, rot, flip)
+    (DrawKind::Shape { fill, line, text, insets, geom, v_anchor, arrows, warp }, rect, rot, flip)
 }
 
 /// A picture element (`pic:pic`) as an image.

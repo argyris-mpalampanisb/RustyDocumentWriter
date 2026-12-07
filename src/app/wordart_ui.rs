@@ -16,15 +16,15 @@ use rusty_document_writer::xml;
 
 /// State of the open WordArt dialog.
 pub struct WordArtEdit {
-    /// The drawing being edited (body paragraph path, character offset), or `None` for a new one.
-    pub target: Option<(Vec<usize>, usize)>,
+    /// The drawing being edited (its story, paragraph path in it, character offset), or `None` for a new one.
+    pub target: Option<(rusty_document_writer::layout::Story, Vec<usize>, usize)>,
     pub art: WordArt,
     preview: Option<(WordArt, egui::TextureHandle)>,
     first_frame: bool,
 }
 
 impl WordArtEdit {
-    pub fn new(target: Option<(Vec<usize>, usize)>, art: WordArt) -> Self {
+    pub fn new(target: Option<(rusty_document_writer::layout::Story, Vec<usize>, usize)>, art: WordArt) -> Self {
         WordArtEdit { target, art, preview: None, first_frame: true }
     }
 }
@@ -48,7 +48,10 @@ fn render(doc: &Document, fonts: &FontDb, art: &WordArt, scale: f32) -> egui::Co
     // Room for glow, shadow, extrusion and reflection.
     let pad = size * 0.45;
     let refl = if style.reflection { size * 0.62 } else { 0.0 };
-    let (page_w, page_h) = (text_w + pad * 2.0, line_h * lines.len() as f32 + pad * 2.0 + refl);
+    let warped = rusty_document_writer::layout::warp::supported(&art.warp);
+    // A transformed preview fills the WordArt's own box, as on the page.
+    let (box_w, box_h) = if warped { rusty_document_writer::wordart::box_size(art, fonts) } else { (text_w, line_h * lines.len() as f32) };
+    let (page_w, page_h) = (box_w.max(text_w) + pad * 2.0, box_h + pad * 2.0 + refl);
     let mut items = Vec::new();
     for (i, (l, w)) in lines.iter().zip(&widths).enumerate() {
         let mut x = (page_w - w) / 2.0;
@@ -71,6 +74,9 @@ fn render(doc: &Document, fonts: &FontDb, art: &WordArt, scale: f32) -> egui::Co
             fx: TextFx::of(&rp),
         });
     }
+    if warped {
+        rusty_document_writer::layout::warp::apply(&mut items, (pad, pad, box_w, box_h), &art.warp);
+    }
     let page = Page {
         width: page_w,
         height: page_h,
@@ -84,6 +90,7 @@ fn render(doc: &Document, fonts: &FontDb, art: &WordArt, scale: f32) -> egui::Co
         footer_area: (page_h, page_h),
         objects: Vec::new(),
         behind_at: 0,
+        hf_objects: Vec::new(),
     };
     let raster = Renderer::new().render(&page, scale);
     egui::ColorImage::from_rgba_unmultiplied([raster.width as usize, raster.height as usize], &raster.pixels)
@@ -96,7 +103,7 @@ fn ensure_tiles(app: &mut App, ctx: &egui::Context) {
     }
     let tiles = (0..STYLES.len())
         .map(|i| {
-            let art = WordArt { style: i, text: "Aa".into(), font: "Arial".into(), size: 30.0 };
+            let art = WordArt { style: i, text: "Aa".into(), font: "Arial".into(), size: 30.0, ..Default::default() };
             let img = render(&app.doc, &app.fonts, &art, 1.5);
             ctx.load_texture(format!("wordart-{i}"), img, egui::TextureOptions::LINEAR)
         })
@@ -194,6 +201,26 @@ pub fn dialog(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
             ui.add_space(12.0);
             ui.label(tr("Size"));
             ui.add(egui::DragValue::new(&mut ed.art.size).range(8.0..=200.0).speed(0.5).suffix(" pt"));
+        });
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            // Text Effects ▸ Transform: Follow Path and Warp presets.
+            use rusty_document_writer::layout::warp::{follows_path, PRESETS};
+            ui.label(tr("Transform"));
+            let current = PRESETS.iter().find(|p| p.0 == ed.art.warp).map(|p| tr(p.1)).unwrap_or(tr("No Transform"));
+            egui::ComboBox::from_id_salt("wordart-warp").width(200.0).height(420.0).selected_text(current).show_ui(ui, |ui| {
+                if ui.selectable_label(ed.art.warp.is_empty(), tr("No Transform")).clicked() {
+                    ed.art.warp.clear();
+                }
+                for (i, (prst, name)) in PRESETS.iter().enumerate() {
+                    if i == 0 || (follows_path(PRESETS[i - 1].0) && !follows_path(prst)) {
+                        ui.label(egui::RichText::new(tr(if follows_path(prst) { "Follow Path" } else { "Warp" })).small().color(pal().text_dim));
+                    }
+                    if ui.selectable_label(ed.art.warp == *prst, tr(name)).clicked() {
+                        ed.art.warp = prst.to_string();
+                    }
+                }
+            });
         });
         ui.add_space(6.0);
         ui.label(tr("Style"));

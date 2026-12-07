@@ -356,10 +356,31 @@ mod vector {
                                 Font::new(Data::from(data), index)
                             })
                             .clone();
+                        // Warped text (WordArt Transform) without other effects: each glyph through its matrix.
+                        let plain_warp = fx.warp.is_some() && TextFx { warp: None, ..fx.clone() } == TextFx::default();
+                        if let (Some(kf), true, Some(warp)) = (&embedded, plain_warp, &fx.warp) {
+                            s.set_fill(Some(fill(*color)));
+                            s.set_stroke(synth_bold.then(|| Stroke { paint: paint(*color), width: size / 28.0, line_join: LineJoin::Round, ..Default::default() }));
+                            for (i, ((gid, _), m)) in glyphs.iter().zip(warp.iter()).enumerate() {
+                                let Some(ch) = chars.get(i) else { continue };
+                                let text = ch.to_string();
+                                let g = KrillaGlyph { glyph_id: GlyphId::new(gid.0 as u32), text_range: 0..text.len(), x_advance: font.advance(*ch, *size) / size, x_offset: 0.0, y_offset: 0.0, y_advance: 0.0, location: None };
+                                s.push_transform(&Transform::from_row(m[0], m[1], m[2], m[3], m[4], m[5]));
+                                s.draw_glyphs(Point::from_xy(0.0, 0.0), &[g], kf.clone(), &text, *size, false);
+                                s.pop();
+                            }
+                            s.set_stroke(None);
+                            continue;
+                        }
                         // Text effects (and fonts krilla can't embed) become a picture.
                         let (Some(kf), true) = (embedded, *fx == TextFx::default()) else {
                             let (x0, x1) = (glyphs[0].1 - size * 0.8, glyphs[glyphs.len() - 1].1 + size * 1.8);
                             let (y0, y1) = (y - size * 1.6, y + size * 1.4);
+                            // Warped glyphs can be anywhere in their box.
+                            let (x0, y0, x1, y1) = match it.warped_bounds() {
+                                Some(b) => (b.0 - size * 0.8, b.1 - size * 0.8, b.2 + size * 0.8, b.3 + size * 0.8),
+                                None => (x0, y0, x1, y1),
+                            };
                             let mut tile = it.clone();
                             tile.translate(-x0, -y0);
                             let r = renderer.render_transparent(&[tile], x1 - x0, y1 - y0, dpi / 72.0);

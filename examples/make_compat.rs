@@ -107,7 +107,7 @@ fn main() {
     at = edit::split_paragraph(&mut doc, &at);
 
     at = para(&mut doc, &at, "WordArt", &none, &|p| edit::set_style(p, "Heading1"));
-    let art = rusty_document_writer::wordart::WordArt { style: 1, text: "Compatible".into(), font: "Arial".into(), size: 40.0 };
+    let art = rusty_document_writer::wordart::WordArt { style: 1, text: "Compatible".into(), font: "Arial".into(), size: 40.0, ..Default::default() };
     let wid = doc.next_drawing_id();
     at = edit::insert_item(&mut doc, &at, rusty_document_writer::wordart::run_item(&art, &fonts, wid, None), None);
     at = edit::split_paragraph(&mut doc, &at);

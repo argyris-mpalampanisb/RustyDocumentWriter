@@ -216,18 +216,21 @@ impl WordArtStyle {
 }
 
 /// What the WordArt dialog edits.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WordArt {
     pub style: usize,
     pub text: String,
     pub font: String,
     pub size: f32,
+    /// Transform (`a:prstTxWarp` preset, see `layout::warp::PRESETS`); empty for straight text.
+    pub warp: String,
 }
 
 const NAME_PREFIX: &str = "WordArt: ";
 
-/// The w:drawing for `art`. `keep` is an existing WordArt drawing whose position and wrapping are kept.
-pub fn drawing(art: &WordArt, fonts: &FontDb, id: u32, keep: Option<&Element>) -> Element {
+/// The size (pt) of the text box for `art`: the text plus its insets and effects, or room for
+/// the curve with a Follow Path transform.
+pub fn box_size(art: &WordArt, fonts: &FontDb) -> (f32, f32) {
     let style = STYLES.get(art.style).copied().unwrap_or(STYLES[0]);
     let lines: Vec<&str> = if art.text.is_empty() { vec![" "] } else { art.text.lines().collect() };
     // Measure the text the way layout will: bold face, GDI line height.
@@ -238,6 +241,38 @@ pub fn drawing(art: &WordArt, fonts: &FontDb, id: u32, keep: Option<&Element>) -
     // 7.2 pt insets on each side, plus slack so the line never wraps.
     let w = width + 14.4 + 6.0 + side * 2.0;
     let h = line_h * lines.len() as f32 + 7.2 + top + bottom;
+    // Follow Path transforms need room for the curve: the text runs along half (arches) or all
+    // (circle) of an ellipse inscribed in the box.
+    let band = line_h * lines.len() as f32;
+    match warp_preset(art) {
+        "textArchUp" | "textArchDown" => {
+            let d = width * 2.0 / std::f32::consts::PI * 1.08 + band * 2.0 + side * 2.0;
+            (d, d)
+        }
+        "textCircle" => {
+            let d = width / std::f32::consts::PI * 1.1 + band * 2.0 + side * 2.0;
+            (d, d)
+        }
+        // The Pour presets fill the shape: a flat box flattens the arch.
+        "textArchUpPour" | "textArchDownPour" => (w, h.max(w * 0.5)),
+        "textCirclePour" => (w, h.max(w * 0.7)),
+        "textNoShape" => (w, h),
+        _ => (w, h.max(band * 1.6 + 7.2 + top + bottom)),
+    }
+}
+
+/// The `a:prstTxWarp` preset written for `art` (`textNoShape` when straight).
+fn warp_preset(art: &WordArt) -> &str {
+    if crate::layout::warp::supported(&art.warp) { art.warp.as_str() } else { "textNoShape" }
+}
+
+/// The w:drawing for `art`. `keep` is an existing WordArt drawing whose position and wrapping are kept.
+pub fn drawing(art: &WordArt, fonts: &FontDb, id: u32, keep: Option<&Element>) -> Element {
+    let style = STYLES.get(art.style).copied().unwrap_or(STYLES[0]);
+    let lines: Vec<&str> = if art.text.is_empty() { vec![" "] } else { art.text.lines().collect() };
+    let (side, top, _) = style.overhang(art.size);
+    let (w, h) = box_size(art, fonts);
+    let warp = warp_preset(art);
     let (cx, cy) = (emu(w), emu(h));
     let rpr = style.rpr_xml(&art.font, art.size);
     let paras: String = lines
@@ -261,7 +296,7 @@ pub fn drawing(art: &WordArt, fonts: &FontDb, id: u32, keep: Option<&Element>) -
         ),
     };
     let x = format!(
-        r#"<w:drawing xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>{pos_h}{pos_v}<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{wrap}<wp:docPr id="{id}" name="{name}"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr><wps:txbx><w:txbxContent>{paras}</w:txbxContent></wps:txbx><wps:bodyPr rot="0" spcFirstLastPara="0" vertOverflow="overflow" horzOverflow="overflow" vert="horz" wrap="none" lIns="{ins_lr}" tIns="{ins_t}" rIns="{ins_lr}" bIns="0" anchor="t" anchorCtr="0"><a:prstTxWarp prst="textNoShape"><a:avLst/></a:prstTxWarp><a:noAutofit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing>"#,
+        r#"<w:drawing xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>{pos_h}{pos_v}<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>{wrap}<wp:docPr id="{id}" name="{name}"/><wp:cNvGraphicFramePr/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></wps:spPr><wps:txbx><w:txbxContent>{paras}</w:txbxContent></wps:txbx><wps:bodyPr rot="0" spcFirstLastPara="0" vertOverflow="overflow" horzOverflow="overflow" vert="horz" wrap="none" lIns="{ins_lr}" tIns="{ins_t}" rIns="{ins_lr}" bIns="0" anchor="t" anchorCtr="0"><a:prstTxWarp prst="{warp}"><a:avLst/></a:prstTxWarp><a:noAutofit/></wps:bodyPr></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing>"#,
         ins_lr = emu(7.2 + side),
         ins_t = emu(3.6 + top),
     );
@@ -363,7 +398,8 @@ pub fn read(drawing: &Element) -> Option<WordArt> {
     let rpr = content.find_local("rPr");
     let font = rpr.and_then(|r| r.child_local("rFonts")).and_then(|f| f.attr("w:ascii")).unwrap_or("Arial").to_string();
     let size = rpr.and_then(|r| r.child_local("sz")).and_then(|s| s.attr("w:val")).and_then(|v| v.parse::<f32>().ok()).map(|v| v / 2.0).unwrap_or(40.0);
-    Some(WordArt { style, text, font, size })
+    let warp = drawing.find_local("prstTxWarp").and_then(|w| w.attr("prst")).filter(|p| *p != "textNoShape").unwrap_or("").to_string();
+    Some(WordArt { style, text, font, size, warp })
 }
 
 /// The largest `wp:docPr` id among the drawings in `blocks` (ids must be unique in a document).
@@ -418,7 +454,7 @@ mod tests {
         let fonts = FontDb::load_system();
         let doc = crate::document::Document::new_blank();
         for (i, st) in STYLES.iter().enumerate() {
-            let art = WordArt { style: i, text: "Hello\nWorld".into(), font: "Arial".into(), size: 36.0 };
+            let art = WordArt { style: i, text: "Hello\nWorld".into(), font: "Arial".into(), size: 36.0, ..Default::default() };
             let d = drawing(&art, &fonts, 7, None);
             assert_eq!(read(&d).as_ref(), Some(&art), "{}", st.name);
             // The run's effects come back from the same parser layout uses.
@@ -442,7 +478,7 @@ mod tests {
     #[test]
     fn editing_keeps_position_and_wrapping() {
         let fonts = FontDb::load_system();
-        let art = WordArt { style: 1, text: "Gold".into(), font: "Arial".into(), size: 40.0 };
+        let art = WordArt { style: 1, text: "Gold".into(), font: "Arial".into(), size: 40.0, ..Default::default() };
         let mut d = drawing(&art, &fonts, 3, None);
         // Pretend the user (or Word) moved it and changed the wrapping.
         let anchor = d.elements_mut().find(|e| e.local() == "anchor").unwrap();
@@ -464,5 +500,61 @@ mod tests {
         assert_eq!(a.child_local("wrapSquare").and_then(|w| w.attr("wrapText")), Some("bothSides"));
         assert!(a.child_local("wrapTopAndBottom").is_none());
         assert_eq!(read(&edited).unwrap().text, "Gold!");
+    }
+
+    /// A Transform is saved as `a:prstTxWarp`, read back, and bends the glyphs in layout:
+    /// along an arch the first and last letters turn opposite ways.
+    #[test]
+    fn transform_round_trips_and_warps_the_glyphs() {
+        let fonts = FontDb::load_system();
+        let art = WordArt { style: 0, text: "Arched".into(), font: "Arial".into(), size: 36.0, warp: "textArchUp".into() };
+        let d = drawing(&art, &fonts, 5, None);
+        assert_eq!(d.find_local("prstTxWarp").and_then(|w| w.attr("prst")), Some("textArchUp"));
+        assert_eq!(read(&d).as_ref(), Some(&art));
+        let (w, h) = box_size(&art, &fonts);
+        assert!((w - h).abs() < 0.5, "a Follow Path arch gets a square box");
+        let mut doc = crate::document::Document::new_blank();
+        let at = crate::edit::start_of_doc(&doc);
+        crate::edit::insert_item(&mut doc, &at, run_item(&art, &fonts, 5, None), None);
+        let l = crate::layout::layout_document(&doc, &fonts, &Default::default());
+        let mats: Vec<[f32; 6]> = l.pages[0]
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                crate::layout::Item::Glyphs { fx, .. } => fx.warp.as_ref().map(|w| w.to_vec()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(mats.len(), 6, "every letter is warped");
+        // m[1] is the sine of the turn: up on the left, down on the right.
+        assert!(mats[0][1] < -0.2 && mats[5][1] > 0.2, "{:?} {:?}", mats[0], mats[5]);
+        // Straight WordArt stays straight.
+        let plain = WordArt { warp: String::new(), ..art };
+        assert_eq!(drawing(&plain, &fonts, 6, None).find_local("prstTxWarp").and_then(|w| w.attr("prst")), Some("textNoShape"));
+    }
+
+    /// WordArt in a header can be found on the page (for double-click editing) and read back
+    /// through its story.
+    #[test]
+    fn header_wordart_is_hit_testable() {
+        let fonts = FontDb::load_system();
+        let mut doc = crate::document::Document::new_blank();
+        let rid = doc.header_to_edit(false);
+        let hf = doc.header_footers.get_mut(&rid).unwrap();
+        if hf.blocks.is_empty() {
+            hf.blocks.push(crate::model::Block::Paragraph(crate::model::Paragraph::with_style("Header")));
+        }
+        let art = WordArt { style: 2, text: "Heading Art".into(), font: "Arial".into(), size: 28.0, warp: "textWave1".into() };
+        let id = doc.next_drawing_id();
+        let story = crate::layout::Story::HeaderFooter(rid);
+        let at = crate::edit::Pos { story: story.clone(), path: vec![0], off: 0 };
+        crate::edit::insert_item(&mut doc, &at, run_item(&art, &fonts, id, None), None);
+        let l = crate::layout::layout_document(&doc, &fonts, &Default::default());
+        let (s, o) = l.pages[0].hf_objects.first().cloned().expect("the header's WordArt is listed");
+        assert_eq!(s, story);
+        assert!(o.y < l.pages[0].margins.0, "it is in the header area");
+        let d = crate::edit::drawing_at_mut(&mut doc, &s, &o.path, o.off).expect("found through its story");
+        assert_eq!(read(d).map(|a| a.text), Some("Heading Art".to_string()));
     }
 }

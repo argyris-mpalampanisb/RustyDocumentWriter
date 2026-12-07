@@ -1,5 +1,5 @@
 # Builds portable RustyDocumentWriter executables for Windows, macOS and Linux on
-# x86_64 and ARM64. Run it manually (Actions → Release → Run workflow) or push a
+# x86_64 and ARM64 (Linux also as an AppImage). Run it manually (Actions → Release → Run workflow) or push a
 # tag like `v0.1.0` to also publish a GitHub Release with the archives.
 name: Release
 
@@ -115,8 +115,42 @@ jobs:
           cp target/${{ matrix.target }}/release/rusty-document-writer target/${{ matrix.target }}/release/rusty-document-writer-render target/${{ matrix.target }}/release/rusty-document-writer-convert dist/$name/
           cp README.md LICENSE THIRD-PARTY-LICENSES.html assets/fonts/LICENSE-LiberationFonts-OFL.txt assets/dictionaries/README_el_GR.txt packaging/linux/rusty-document-writer.desktop dist/$name/
           tar -C dist -czf dist/$name.tar.gz $name
+      - name: AppImage
+        # appimagetool and its runtime are pinned and checked against the SHA-256 GitHub
+        # publishes for them. FUSE isn't available on the runners: extract-and-run instead.
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          case "${{ matrix.arch }}" in
+            x64) A=x86_64; TOOL_SHA=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0; RUNTIME_SHA=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+            arm64) A=aarch64; TOOL_SHA=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158; RUNTIME_SHA=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+          esac
+          mkdir -p tools
+          curl -fsSL -o tools/appimagetool "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$A.AppImage"
+          curl -fsSL -o tools/runtime "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$A"
+          echo "$TOOL_SHA  tools/appimagetool" | sha256sum -c -
+          echo "$RUNTIME_SHA  tools/runtime" | sha256sum -c -
+          chmod +x tools/appimagetool
+          app=dist/AppDir
+          doc=$app/usr/share/doc/rusty-document-writer
+          mkdir -p $app/usr/bin $app/usr/share/applications $app/usr/share/icons/hicolor/256x256/apps $doc
+          cp target/${{ matrix.target }}/release/rusty-document-writer target/${{ matrix.target }}/release/rusty-document-writer-render target/${{ matrix.target }}/release/rusty-document-writer-convert $app/usr/bin/
+          install -m 755 packaging/linux/AppRun $app/AppRun
+          cp packaging/linux/rusty-document-writer.desktop $app/
+          cp packaging/linux/rusty-document-writer.desktop $app/usr/share/applications/
+          cp packaging/linux/rusty-document-writer.png $app/
+          cp packaging/linux/rusty-document-writer.png $app/usr/share/icons/hicolor/256x256/apps/
+          ln -s rusty-document-writer.png $app/.DirIcon
+          cp README.md LICENSE THIRD-PARTY-LICENSES.html assets/fonts/LICENSE-LiberationFonts-OFL.txt assets/dictionaries/README_el_GR.txt $doc/
+          out=dist/RustyDocumentWriter-$VERSION-$A.AppImage
+          ARCH=$A APPIMAGE_EXTRACT_AND_RUN=1 tools/appimagetool --no-appstream --runtime-file tools/runtime $app $out
+          # Smoke test: the AppImage starts and its --convert entry point answers.
+          (APPIMAGE_EXTRACT_AND_RUN=1 $out --convert 2>&1 || true) | grep -q "usage: rusty-document-writer-convert"
       - uses: actions/upload-artifact@v7
-        with: { name: "rusty-document-writer-linux-${{ matrix.arch }}", path: "dist/*.tar.gz" }
+        with:
+          name: "rusty-document-writer-linux-${{ matrix.arch }}"
+          path: |
+            dist/*.tar.gz
+            dist/*.AppImage
 
   publish:
     name: Publish release

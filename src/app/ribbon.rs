@@ -48,9 +48,11 @@ pub fn big(ui: &mut Ui, icon: Icon, label: &str, dropdown: bool, enabled: bool) 
 
 /// Large ribbon button that can show as checked (the current view, a toggle that's on).
 pub fn big_c(ui: &mut Ui, icon: Icon, label: &str, dropdown: bool, enabled: bool, checked: bool) -> Response {
-    let label = tr(label);
+    // In a compact group a one-line label wraps onto two lines when that makes the button narrower.
+    let wrapped = if compact() { Some(wrap_label(ui, tr(label))) } else { None };
+    let label = wrapped.as_deref().unwrap_or(tr(label));
     let lines: Vec<&str> = label.split('\n').collect();
-    let tw = lines.iter().map(|l| text_width(ui, l, 12.0)).fold(0.0, f32::max) + if dropdown && lines.len() == 1 { 0.0 } else { 0.0 };
+    let tw = lines.iter().map(|l| text_width(ui, l, 12.0)).fold(0.0, f32::max);
     let w = (tw + 10.0).max(46.0);
     let (rect, r) = ui.allocate_exact_size(vec2(w, CONTENT_H), Sense::click());
     paint_bg(ui, &r, rect, checked, enabled);
@@ -83,18 +85,22 @@ pub fn small(ui: &mut Ui, icon: Icon, label: &str, dropdown: bool, enabled: bool
 /// Small ribbon button that can show as checked.
 pub fn small_c(ui: &mut Ui, icon: Icon, label: &str, dropdown: bool, enabled: bool, checked: bool) -> Response {
     let label = tr(label);
-    let tw = text_width(ui, label, 12.5);
-    let w = 28.0 + tw + if dropdown { 14.0 } else { 6.0 };
+    // In a compact group only the icon is shown; the label becomes the tooltip.
+    let icon_only = compact();
+    let tw = if icon_only { 0.0 } else { text_width(ui, label, 12.5) };
+    let w = if icon_only { 26.0 + if dropdown { 10.0 } else { 0.0 } } else { 28.0 + tw + if dropdown { 14.0 } else { 6.0 } };
     let (rect, r) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
     paint_bg(ui, &r, rect, checked, enabled);
     let fg = if enabled { pal().icon } else { pal().text_disabled };
     icons::paint(ui.painter(), icon, Rect::from_center_size(pos2(rect.left() + 13.0, rect.center().y), vec2(16.0, 16.0)), fg);
     let tc = if enabled { pal().text } else { pal().text_disabled };
-    ui.painter().text(pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, label, theme::ui_font(12.5), tc);
-    if dropdown {
-        chevron(ui, pos2(rect.right() - 8.0, rect.center().y), tc);
+    if !icon_only {
+        ui.painter().text(pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, label, theme::ui_font(12.5), tc);
     }
-    r
+    if dropdown {
+        chevron(ui, pos2(rect.right() - if icon_only { 6.0 } else { 8.0 }, rect.center().y), tc);
+    }
+    if icon_only && enabled { r.on_hover_text(label) } else { r }
 }
 
 /// Square icon-only button with tooltip (formatting buttons).
@@ -114,9 +120,290 @@ pub(super) fn group_pub(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     group(ui, label, add)
 }
 
-fn group(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    let label = tr(label);
+// ---------------------------------------------------------------------------
+// Shrinking (Word-style): when a tab doesn't fit, groups are reduced from the right, first to a
+// compact form (small buttons lose their labels, one-line big labels wrap), then to a single
+// dropdown button that opens the whole group in a popup. Widths are measured as groups are drawn
+// and planned from the previous frames' measurements.
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Fit {
+    Full,
+    Compact,
+    Collapsed,
+}
+
+#[derive(Default)]
+struct Shrink {
+    /// Measured widths (tab, translated group label, fit) → px, including the separator.
+    widths: std::collections::HashMap<(Tab, String, Fit), f32>,
+    /// Group labels in drawing order, per tab (from the last frame).
+    order: std::collections::HashMap<Tab, Vec<String>>,
+    // This frame:
+    tab: Option<Tab>,
+    fits: std::collections::HashMap<String, Fit>,
+    drawn: Vec<String>,
+    /// Width left over in the ribbon, handed to galleries.
+    spare: f32,
+    /// The group being drawn is compact / is inside a collapsed group's popup.
+    compact: bool,
+    in_popup: bool,
+    /// Gallery width above its minimum in the group being drawn (not part of its measured width).
+    extra: f32,
+    /// The collapsed group whose popup is open, and whether it was drawn this frame.
+    open: Option<(Tab, String)>,
+    open_drawn: bool,
+    /// A measurement changed: plan again next frame.
+    changed: bool,
+    /// Even fully reduced the tab doesn't fit: the ribbon scrolls sideways.
+    overflow: bool,
+}
+
+thread_local! {
+    static SHRINK: std::cell::RefCell<Shrink> = std::cell::RefCell::new(Shrink::default());
+}
+
+fn shrink<R>(f: impl FnOnce(&mut Shrink) -> R) -> R {
+    SHRINK.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// Small buttons in a compact group show only their icon.
+fn compact() -> bool {
+    shrink(|s| s.compact)
+}
+
+impl Shrink {
+    fn width(&self, tab: Tab, label: &str, fit: Fit) -> Option<f32> {
+        self.widths.get(&(tab, label.to_string(), fit)).copied()
+    }
+
+    /// Choose a fit for every group of `tab` so the tab fits in `avail` px.
+    fn plan(&mut self, tab: Tab, avail: f32) {
+        self.tab = Some(tab);
+        self.fits.clear();
+        self.drawn.clear();
+        self.spare = 0.0;
+        self.open_drawn = false;
+        self.changed = false;
+        self.overflow = false;
+        let order = self.order.get(&tab).cloned().unwrap_or_default();
+        let full: Option<Vec<f32>> = order.iter().map(|l| self.width(tab, l, Fit::Full)).collect();
+        let Some(full) = full else { return }; // first time: draw everything full and measure it
+        let mut w = full.clone();
+        let mut total: f32 = w.iter().sum();
+        // Pass 1: compact, from the right.
+        for i in (0..order.len()).rev() {
+            if total <= avail {
+                break;
+            }
+            // Not measured compact yet: guess, the next frame corrects it.
+            let c = self.width(tab, &order[i], Fit::Compact).unwrap_or(full[i] * 0.75);
+            if c < w[i] - 0.5 {
+                total -= w[i] - c;
+                w[i] = c;
+                self.fits.insert(order[i].clone(), Fit::Compact);
+            }
+        }
+        // Pass 2: collapse to one button, from the right (keep at least the first group).
+        for i in (1..order.len()).rev() {
+            if total <= avail {
+                break;
+            }
+            let c = self.width(tab, &order[i], Fit::Collapsed).unwrap_or(70.0);
+            if c < w[i] {
+                total -= w[i] - c;
+                w[i] = c;
+                self.fits.insert(order[i].clone(), Fit::Collapsed);
+            }
+        }
+        // Pass 3: collapsing a wide group can leave room; give it back, from the left.
+        for i in 0..order.len() {
+            for fit in [Fit::Full, Fit::Compact] {
+                let Some(c) = self.width(tab, &order[i], fit) else { continue };
+                let cur = self.fits.get(&order[i]).copied().unwrap_or(Fit::Full);
+                if cur == fit {
+                    break;
+                }
+                if c > w[i] && total + c - w[i] <= avail {
+                    total += c - w[i];
+                    w[i] = c;
+                    self.fits.insert(order[i].clone(), fit);
+                    break;
+                }
+            }
+        }
+        self.spare = (avail - total).max(0.0);
+        self.overflow = total > avail + 0.5;
+    }
+
+    fn record(&mut self, label: &str, fit: Fit, w: f32) {
+        let Some(tab) = self.tab else { return };
+        let old = self.widths.insert((tab, label.to_string(), fit), w);
+        if old.is_none_or(|o| (o - w).abs() > 0.5) {
+            self.changed = true;
+        }
+        self.drawn.push(label.to_string());
+    }
+
+    /// After the tab is drawn: keep the group order, close a popup whose group is gone.
+    fn finish(&mut self, ctx: &egui::Context, command_issued: bool) {
+        let Some(tab) = self.tab else { return };
+        if self.order.get(&tab) != Some(&self.drawn) {
+            self.order.insert(tab, std::mem::take(&mut self.drawn));
+            self.changed = true;
+        }
+        if (!self.open_drawn || command_issued) && self.open.take().is_some() {
+            ctx.request_repaint();
+        }
+        if self.changed {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// How many gallery tiles to show: `min` always, more while the ribbon has room (all of them in a popup).
+fn gallery_count(tile_w: f32, min: usize, max: usize) -> usize {
+    shrink(|s| {
+        let n = if s.in_popup { max.min(6) } else { (min + (s.spare / tile_w) as usize).min(max) };
+        s.spare -= (n - min) as f32 * tile_w;
+        s.extra += (n - min) as f32 * tile_w;
+        n.max(min)
+    })
+}
+
+/// The icon a collapsed group shows (by its English label).
+fn group_icon(label: &str) -> Icon {
+    match label {
+        "Clipboard" => Icon::Paste,
+        "Font" => Icon::FontColor,
+        "Paragraph" => Icon::AlignLeft,
+        "Styles" => Icon::Effects,
+        "Editing" => Icon::Find,
+        "Voice" | "Speech" => Icon::ReadAloud,
+        "Pages" => Icon::CoverPage,
+        "Tables" => Icon::Table,
+        "Illustrations" => Icon::Pictures,
+        "Links" => Icon::Link,
+        "Comments" => Icon::Comment,
+        "Header & Footer" => Icon::Header,
+        "Text" => Icon::TextBox,
+        "Symbols" => Icon::Symbol,
+        "Document Formatting" => Icon::Themes,
+        "Page Background" => Icon::PageColor,
+        "Page Setup" => Icon::Margins,
+        "Arrange" => Icon::Position,
+        "Table of Contents" => Icon::Toc,
+        "Footnotes" => Icon::Footnote,
+        "Citations & Bibliography" => Icon::Citation,
+        "Captions" => Icon::Caption,
+        "Index" => Icon::Index,
+        "Table of Authorities" => Icon::MarkCitation,
+        "Create" => Icon::Envelopes,
+        "Start Mail Merge" => Icon::StartMerge,
+        "Write & Insert Fields" => Icon::MergeField,
+        "Preview Results" => Icon::Preview,
+        "Finish" => Icon::FinishMerge,
+        "Proofing" => Icon::Spelling,
+        "Accessibility" => Icon::Accessibility,
+        "Language" => Icon::Language,
+        "Tracking" => Icon::TrackChanges,
+        "Changes" => Icon::Accept,
+        "Compare" => Icon::Compare,
+        "Protect" => Icon::Protect,
+        "Views" => Icon::PrintLayout,
+        "Dark Mode" => Icon::DarkMode,
+        "Show" => Icon::Ruler,
+        "Zoom" => Icon::Zoom,
+        "Window" => Icon::NewWindow,
+        "Macros" => Icon::Macros,
+        "Help" => Icon::Help,
+        "Outline Tools" => Icon::Outline,
+        _ => Icon::Generic,
+    }
+}
+
+fn group(ui: &mut Ui, label_en: &str, add: impl FnOnce(&mut Ui)) {
+    let label = tr(label_en);
+    let fit = shrink(|s| s.fits.get(label).copied().unwrap_or(Fit::Full));
+    let start = ui.cursor().left();
+    if fit == Fit::Collapsed {
+        collapsed_group(ui, label_en, label, add);
+    } else {
+        shrink(|s| {
+            s.compact = fit == Fit::Compact;
+            s.extra = 0.0;
+        });
+        full_group(ui, label, add);
+    }
+    let w = ui.cursor().left() - start;
+    shrink(|s| {
+        s.compact = false;
+        let extra = std::mem::take(&mut s.extra);
+        s.record(label, fit, w - extra);
+    });
+}
+
+/// A group reduced to one big button; clicking it shows the whole group in a popup.
+fn collapsed_group(ui: &mut Ui, label_en: &str, label: &str, add: impl FnOnce(&mut Ui)) {
+    let tab = shrink(|s| s.tab);
+    let key = tab.map(|t| (t, label.to_string()));
+    let is_open = shrink(|s| key.is_some() && s.open == key);
     let r = ui.vertical(|ui| {
+        let lines = wrap_label(ui, label);
+        big_c(ui, group_icon(label_en), &lines, true, true, is_open)
+    });
+    let resp = r.inner;
+    let rect = r.response.rect;
+    if resp.clicked() {
+        shrink(|s| s.open = if is_open { None } else { key.clone() });
+    }
+    let open_now = shrink(|s| key.is_some() && s.open == key);
+    if open_now {
+        let ctx = ui.ctx().clone();
+        let mut open = true;
+        let shown = Popup::new(Id::NULL.with(("ribbon-collapsed", label)), ctx.clone(), egui::PopupAnchor::from(&resp), ui.layer_id())
+            .kind(egui::PopupKind::Popup)
+            .open_bool(&mut open)
+            .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+            .gap(4.0)
+            .show(|ui| {
+                ui.set_min_height(CONTENT_H + LABEL_H);
+                shrink(|s| s.in_popup = true);
+                ui.horizontal_top(|ui| {
+                    full_group_body(ui, label, add);
+                });
+                shrink(|s| s.in_popup = false);
+            });
+        // Close on a click on the window itself (not in this popup, nor in a menu opened from it).
+        // (ctx.layer_id_at must not be called inside ctx.input: both lock the context.)
+        let click = ctx.input(|i| if i.pointer.any_click() { i.pointer.interact_pos() } else { None });
+        let outside = click.is_some_and(|p| ctx.layer_id_at(p).is_none_or(|l| l.order != egui::Order::Foreground && l.order != egui::Order::Tooltip));
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if !open || esc || (outside && !resp.clicked()) || shown.is_none() {
+            shrink(|s| s.open = None);
+        } else {
+            shrink(|s| s.open_drawn = true);
+        }
+    }
+    separator(ui, rect);
+}
+
+/// A one-line label split over two lines at its middle space (for compact and collapsed buttons).
+fn wrap_label(ui: &Ui, label: &str) -> String {
+    if label.contains('\n') || !label.contains(' ') {
+        return label.to_string();
+    }
+    let mid = label.len() / 2;
+    let best = label.match_indices(' ').map(|(i, _)| i).min_by_key(|i| i.abs_diff(mid)).unwrap();
+    let two = format!("{}\n{}", &label[..best], &label[best + 1..]);
+    let w1 = text_width(ui, label, 12.0);
+    let w2 = two.split('\n').map(|l| text_width(ui, l, 12.0)).fold(0.0, f32::max);
+    if w2 < w1 - 4.0 { two } else { label.to_string() }
+}
+
+/// A group's content with its label underneath (in the ribbon, or in a collapsed group's popup).
+fn full_group_body(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) -> Rect {
+    ui.vertical(|ui| {
         let inner = ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 1.0);
             ui.set_min_height(CONTENT_H);
@@ -125,8 +412,18 @@ fn group(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
         let w = inner.response.rect.width().max(text_width(ui, label, 11.5) + 8.0);
         let (lr, _) = ui.allocate_exact_size(vec2(w, LABEL_H), Sense::hover());
         ui.painter().text(lr.center(), Align2::CENTER_CENTER, label, theme::ui_font(11.5), pal().text_dim);
-    });
-    let rect = r.response.rect;
+    })
+    .response
+    .rect
+}
+
+fn full_group(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+    let rect = full_group_body(ui, label, add);
+    separator(ui, rect);
+}
+
+/// The vertical line after a group.
+fn separator(ui: &mut Ui, rect: Rect) {
     ui.add_space(5.0);
     let x = ui.cursor().left();
     ui.painter().vline(x, (rect.top() + 4.0)..=(rect.bottom() - 4.0), Stroke::new(1.0, pal().sep));
@@ -212,7 +509,7 @@ pub fn window_chrome(app: &mut App, ui: &mut Ui, title: &str, cmds: &mut Vec<Cmd
     let tip = if !on {
         super::tr("AutoSave is off. Turn it on to save your changes to the file automatically, a few seconds after you stop typing.").to_string()
     } else if app.can_autosave() {
-        super::tf("AutoSave is on: changes are saved to “{}” automatically.", &[&app.doc.title()])
+        super::tf("AutoSave is on: changes are saved to “{}” automatically.", &[&app.doc_title()])
     } else {
         super::tr("AutoSave is on: save the document once (Ctrl+S) and it is saved automatically from then on.").to_string()
     };
@@ -321,13 +618,43 @@ pub fn tabs_row(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     let full = ui.max_rect();
     let (row, _) = ui.allocate_exact_size(vec2(full.width(), TABS_H), Sense::hover());
     let p = ui.painter().clone();
+    let tabs: Vec<Tab> = if app.view == super::views::ViewMode::Outline { std::iter::once(Tab::Outlining).chain(Tab::ALL).collect() } else { Tab::ALL.to_vec() };
+    let tab_w = |label: &str, bold: bool| p.layout_no_wrap(tr(label).to_string(), if bold { theme::bold_font(13.5) } else { theme::ui_font(13.5) }, pal().text).size().x;
+    // Narrow window: Share shows only its icon, then the tabs move closer, then the last tabs go into a "»" menu.
+    let share_label = tr("Share");
+    let share_full = text_width(ui, share_label, 13.0) + 44.0;
+    let widths: Vec<f32> = std::iter::once(tab_w("File", false)).chain(tabs.iter().map(|t| tab_w(t.label(), app.tab == *t))).collect();
+    let need = |pad: f32, gap: f32| widths.iter().map(|w| w + pad + gap).sum::<f32>();
+    let room = |share_w: f32| row.width() - 6.0 - share_w - 12.0 - 8.0;
+    let (share_icon, pad, gap) = if need(16.0, 4.0) <= room(share_full) {
+        (false, 16.0, 4.0)
+    } else if need(16.0, 4.0) <= room(34.0) {
+        (true, 16.0, 4.0)
+    } else {
+        (true, 10.0, 1.0)
+    };
+    let share_w = if share_icon { 34.0 } else { share_full };
+    let more_w = 28.0;
+    // How many tabs (after File) fit; the rest go into the "»" menu.
+    let mut shown = tabs.len();
+    if need(pad, gap) > room(share_w) {
+        let mut used = widths[0] + pad + gap + more_w;
+        shown = 0;
+        for w in &widths[1..] {
+            if used + w + pad + gap > room(share_w) {
+                break;
+            }
+            used += w + pad + gap;
+            shown += 1;
+        }
+    }
     let mut x = row.left() + 6.0;
     let mut draw_tab = |ui: &mut Ui, label: &str, selected: bool| -> Response {
         let label = tr(label);
         let font = if selected { theme::bold_font(13.5) } else { theme::ui_font(13.5) };
-        let w = p.layout_no_wrap(label.to_string(), font.clone(), pal().text).size().x + 16.0;
+        let w = p.layout_no_wrap(label.to_string(), font.clone(), pal().text).size().x + pad;
         let rect = Rect::from_min_size(pos2(x, row.top() + 2.0), vec2(w, TABS_H - 4.0));
-        x += w + 4.0;
+        x += w + gap;
         let r = ui.interact(rect, Id::NULL.with(("tab", label)), Sense::click());
         if r.hovered() && !selected {
             p.rect_filled(rect, 4.0, pal().hover);
@@ -342,11 +669,8 @@ pub fn tabs_row(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     if draw_tab(ui, "File", false).clicked() {
         app.backstage = true;
     }
-    let tabs: Vec<Tab> = if app.view == super::views::ViewMode::Outline { std::iter::once(Tab::Outlining).chain(Tab::ALL).collect() } else { Tab::ALL.to_vec() };
-    for t in tabs {
-        let collapsed = app.settings.ribbon_collapsed;
-        // While collapsed, the selected tab is only underlined when its ribbon is showing.
-        let r = draw_tab(ui, t.label(), app.tab == t && (!collapsed || app.ribbon_peek));
+    let collapsed = app.settings.ribbon_collapsed;
+    let select = |app: &mut App, t: Tab, r: &Response, cmds: &mut Vec<Cmd>| {
         if r.double_clicked() {
             // Word: double-clicking a tab collapses or pins the ribbon.
             cmds.push(Cmd::ToggleRibbon);
@@ -356,15 +680,44 @@ pub fn tabs_row(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             }
             app.tab = t;
         }
+    };
+    for &t in &tabs[..shown] {
+        // While collapsed, the selected tab is only underlined when its ribbon is showing.
+        let r = draw_tab(ui, t.label(), app.tab == t && (!collapsed || app.ribbon_peek));
+        select(app, t, &r, cmds);
+    }
+    if shown < tabs.len() {
+        let rest = &tabs[shown..];
+        let rect = Rect::from_min_size(pos2(x, row.top() + 2.0), vec2(more_w, TABS_H - 4.0));
+        let r = ui.interact(rect, Id::NULL.with("tabs-more"), Sense::click());
+        let hidden_selected = rest.contains(&app.tab);
+        if r.hovered() || hidden_selected {
+            p.rect_filled(rect, 4.0, if r.hovered() { pal().hover } else { pal().checked });
+        }
+        p.text(rect.center(), Align2::CENTER_CENTER, "»", theme::ui_font(15.0), pal().text);
+        let r = r.on_hover_text(tr("More tabs"));
+        Popup::from_toggle_button_response(&r).show(|ui| {
+            ui.set_min_width(160.0);
+            for &t in rest {
+                let label = format!("{}  {}", if app.tab == t { "✔" } else { "   " }, tr(t.label()));
+                if ui.add(egui::Button::new(label).frame(false).min_size(vec2(ui.min_rect().width().max(150.0), 24.0))).clicked() {
+                    if collapsed {
+                        app.ribbon_peek = true;
+                    }
+                    app.tab = t;
+                }
+            }
+        });
     }
     // "Share" button: saves a copy (no cloud integration).
-    let label = tr("Share");
-    let sw = text_width(ui, label, 13.0) + 44.0;
-    let sr = Rect::from_min_size(pos2(row.right() - sw - 12.0, row.top() + 3.0), vec2(sw, TABS_H - 6.0));
+    let sr = Rect::from_min_size(pos2(row.right() - share_w - 12.0, row.top() + 3.0), vec2(share_w, TABS_H - 6.0));
     let r = ui.interact(sr, Id::NULL.with("share"), Sense::click());
     p.rect_filled(sr, 4.0, if r.hovered() { pal().accent.lerp_to_gamma(Color32::WHITE, 0.12) } else { pal().accent });
-    icons::paint(&p, Icon::Share, Rect::from_center_size(pos2(sr.left() + 15.0, sr.center().y), vec2(14.0, 14.0)), Color32::WHITE);
-    p.text(pos2(sr.left() + 28.0, sr.center().y), Align2::LEFT_CENTER, label, theme::ui_font(13.0), Color32::WHITE);
+    let ic = if share_icon { sr.center() } else { pos2(sr.left() + 15.0, sr.center().y) };
+    icons::paint(&p, Icon::Share, Rect::from_center_size(ic, vec2(14.0, 14.0)), Color32::WHITE);
+    if !share_icon {
+        p.text(pos2(sr.left() + 28.0, sr.center().y), Align2::LEFT_CENTER, share_label, theme::ui_font(13.0), Color32::WHITE);
+    }
     if r.on_hover_text(tr("Save a copy to share")).clicked() {
         cmds.push(Cmd::SaveAs);
     }
@@ -382,18 +735,23 @@ pub fn ribbon(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     let inner = panel.shrink2(vec2(10.0, 4.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Min)));
     child.set_clip_rect(panel);
-    match app.tab {
-        Tab::Home => home(app, &mut child, cmds),
-        Tab::Insert => insert(app, &mut child, cmds),
-        Tab::Design => design(app, &mut child, cmds),
-        Tab::Layout => layout_tab(app, &mut child, cmds),
-        Tab::References => references(app, &mut child, cmds),
-        Tab::Mailings => super::mailings_ui::mailings_tab(app, &mut child, cmds),
-        Tab::Outlining => super::views::outlining_tab(app, &mut child, cmds),
-        Tab::Review => review(app, &mut child, cmds),
-        Tab::View => view(app, &mut child, cmds),
-        Tab::Help => help(&mut child, cmds),
+    // Leave room for the collapse button in the bottom-right corner.
+    shrink(|s| s.plan(app.tab, inner.width() - 22.0));
+    let n_cmds = cmds.len();
+    if shrink(|s| s.overflow) {
+        // Very narrow window: even with every group reduced the tab is too wide, so it scrolls.
+        let view = Rect::from_min_size(inner.min, vec2(inner.width() - 22.0, inner.height()));
+        let mut area = ui.new_child(egui::UiBuilder::new().max_rect(view).layout(egui::Layout::left_to_right(egui::Align::Min)));
+        area.set_clip_rect(view);
+        // The mouse wheel scrolls it sideways (no Shift needed).
+        area.style_mut().always_scroll_the_only_direction = true;
+        egui::ScrollArea::horizontal().id_salt("ribbon-scroll").auto_shrink([false, false]).show(&mut area, |ui| {
+            ui.horizontal_top(|ui| tab_content(app, ui, cmds));
+        });
+    } else {
+        tab_content(app, &mut child, cmds);
     }
+    shrink(|s| s.finish(ui.ctx(), cmds.len() > n_cmds));
     // Collapse / pin button.
     let pin = Rect::from_center_size(pos2(panel.right() - 14.0, panel.bottom() - 12.0), vec2(20.0, 16.0));
     let r = ui.interact(pin, Id::NULL.with("ribbon-pin"), Sense::click());
@@ -415,6 +773,22 @@ pub fn ribbon(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     let tip = tr(if app.settings.ribbon_collapsed { "Keep the ribbon open (Ctrl+F1)" } else { "Collapse the ribbon (Ctrl+F1)" });
     if r.on_hover_text(tip).clicked() {
         cmds.push(Cmd::ToggleRibbon);
+    }
+}
+
+/// The groups of the selected tab.
+fn tab_content(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
+    match app.tab {
+        Tab::Home => home(app, ui, cmds),
+        Tab::Insert => insert(app, ui, cmds),
+        Tab::Design => design(app, ui, cmds),
+        Tab::Layout => layout_tab(app, ui, cmds),
+        Tab::References => references(app, ui, cmds),
+        Tab::Mailings => super::mailings_ui::mailings_tab(app, ui, cmds),
+        Tab::Outlining => super::views::outlining_tab(app, ui, cmds),
+        Tab::Review => review(app, ui, cmds),
+        Tab::View => view(app, ui, cmds),
+        Tab::Help => help(ui, cmds),
     }
 }
 
@@ -951,9 +1325,8 @@ fn home(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     });
     group(ui, "Styles", |ui| {
         let styles: Vec<(&str, &str)> = vec![("Normal", "Normal"), ("NoSpacing", "No Spacing"), ("Heading1", "Heading 1"), ("Heading2", "Heading 2"), ("Title", "Title"), ("Subtitle", "Subtitle"), ("Quote", "Quote")];
-        let avail = (ui.available_width() - 220.0).max(140.0);
         let tile_w = 92.0;
-        let n = ((avail / (tile_w + 3.0)) as usize).clamp(2, styles.len());
+        let n = gallery_count(tile_w + 3.0, 2, styles.len());
         ui.vertical(|ui| {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -1181,7 +1554,7 @@ fn design(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let n = (((ui.available_width() - 420.0) / 78.0) as i32).clamp(2, 9);
+                let n = gallery_count(78.0, 2, 9) as i32;
                 for i in 0..n {
                     let (rect, r) = ui.allocate_exact_size(vec2(74.0, 58.0), Sense::click());
                     let p = ui.painter();

@@ -291,7 +291,7 @@ pub fn window_group(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     let r = big_c(ui, Icon::SwitchWindows, "Switch\nWindows", true, true, false);
     egui::Popup::from_toggle_button_response(&r).show(|ui| {
         ui.set_min_width(220.0);
-        let title = app.doc.title();
+        let title = app.doc_title();
         let all: Vec<usize> = std::iter::once(0).chain(app.windows.iter().map(|w| *w as usize)).collect();
         for (n, w) in all.iter().enumerate() {
             let name = if all.len() > 1 { format!("{} {}:{}", n + 1, title, n + 1) } else { format!("1 {title}") };
@@ -451,7 +451,7 @@ pub fn read_bar(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         });
     });
     ui.add_space(12.0);
-    ui.label(egui::RichText::new(app.doc.title()).color(pal().text_dim));
+    ui.label(egui::RichText::new(app.doc_title()).color(pal().text_dim));
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if ui.button(tr("✕ Exit Read Mode")).on_hover_text(tr("Esc")).clicked() {
             cmds.push(Cmd::SetView(ViewMode::Print));

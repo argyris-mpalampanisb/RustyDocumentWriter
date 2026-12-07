@@ -512,15 +512,25 @@ impl Renderer {
                     }
                     let iby = (y * scale).round() as i32;
                     let bold_off = if *synth_bold { (px / 28.0).max(0.6) } else { 0.0 };
-                    let italic = *synth_italic;
+                    let mut italic = *synth_italic;
                     // Rasterize the run once, then stamp it for each effect layer.
                     let mut run: Vec<(i32, Arc<GlyphBitmap>)> = Vec::with_capacity(glyphs.len());
-                    for (gid, gx) in glyphs {
-                        let fx_ = gx * scale;
-                        let ix = fx_.floor();
-                        let sub = ((fx_ - ix) * 4.0).floor() as u8;
-                        if let Some(g) = self.glyph(font, *gid, px, sub.min(3)) {
-                            run.push((ix as i32, g));
+                    if let Some(warp) = &fx.warp {
+                        // Warped text: each glyph through its own matrix (italic is in the matrix).
+                        italic = false;
+                        for ((gid, _), m) in glyphs.iter().zip(warp.iter()) {
+                            if let Some(g) = warped_glyph(font, *gid, *size, m, scale, iby) {
+                                run.push((0, Arc::new(g)));
+                            }
+                        }
+                    } else {
+                        for (gid, gx) in glyphs {
+                            let fx_ = gx * scale;
+                            let ix = fx_.floor();
+                            let sub = ((fx_ - ix) * 4.0).floor() as u8;
+                            if let Some(g) = self.glyph(font, *gid, px, sub.min(3)) {
+                                run.push((ix as i32, g));
+                            }
                         }
                     }
                     if let Some(rich) = &fx.rich {
@@ -709,6 +719,57 @@ fn paint_path(r: &mut Raster, pts: &[(f32, f32)], closed: bool, fill: Option<Col
             fill_poly(r, &q, c);
         }
     }
+}
+
+/// A glyph drawn through the matrix `m` (glyph space in points → page points, see
+/// `TextFx::warp`), as a bitmap placed relative to device x 0 and the baseline row `iby`.
+fn warped_glyph(font: &crate::fonts::LoadedFont, gid: ab_glyph::GlyphId, size: f32, m: &[f32; 6], scale: f32, iby: i32) -> Option<GlyphBitmap> {
+    use ab_glyph::OutlineCurve;
+    use ab_glyph_rasterizer::{point, Rasterizer};
+    let outline = font.font.outline(gid)?;
+    let k = size / font.upm;
+    let dev = |p: ab_glyph::Point| {
+        let (x, y) = (p.x * k, -p.y * k);
+        ((m[0] * x + m[2] * y + m[4]) * scale, (m[1] * x + m[3] * y + m[5]) * scale)
+    };
+    // Device bounds of the outline's control points (they contain the curves).
+    let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    let mut grow = |p: ab_glyph::Point| {
+        let (x, y) = dev(p);
+        b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+    };
+    for c in &outline.curves {
+        match *c {
+            OutlineCurve::Line(a, z) => [a, z].into_iter().for_each(&mut grow),
+            OutlineCurve::Quad(a, q, z) => [a, q, z].into_iter().for_each(&mut grow),
+            OutlineCurve::Cubic(a, q, r, z) => [a, q, r, z].into_iter().for_each(&mut grow),
+        }
+    }
+    if b.0 > b.2 {
+        return None;
+    }
+    let (x0, y0) = (b.0.floor(), b.1.floor());
+    let (w, h) = ((b.2.ceil() - x0) as usize + 1, (b.3.ceil() - y0) as usize + 1);
+    if w * h > 16_000_000 {
+        return None;
+    }
+    let map = |p: ab_glyph::Point| {
+        let (x, y) = dev(p);
+        point(x - x0, y - y0)
+    };
+    let mut ras = Rasterizer::new(w, h);
+    for c in &outline.curves {
+        match *c {
+            OutlineCurve::Line(a, z) => ras.draw_line(map(a), map(z)),
+            OutlineCurve::Quad(a, q, z) => ras.draw_quad(map(a), map(q), map(z)),
+            OutlineCurve::Cubic(a, q, r, z) => ras.draw_cubic(map(a), map(q), map(r), map(z)),
+        }
+    }
+    let mut data = vec![0u8; w * h];
+    ras.for_each_pixel_2d(|x, y, c| {
+        data[y as usize * w + x as usize] = (c.clamp(0.0, 1.0).powf(0.85) * 255.0) as u8;
+    });
+    Some(GlyphBitmap { left: x0 as i32, top: y0 as i32 - iby, w: w as u32, h: h as u32, data })
 }
 
 /// Fill the glyph outlines of a transformed text item (rotated or stretched text).

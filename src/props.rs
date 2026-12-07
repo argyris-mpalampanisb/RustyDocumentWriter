@@ -1834,7 +1834,7 @@ impl<'a> Resolver<'a> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListCounters {
     pub map: HashMap<String, [Option<i32>; 9]>,
 }

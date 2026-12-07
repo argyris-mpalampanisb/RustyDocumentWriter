@@ -122,7 +122,7 @@ impl App {
             let f = filters.remove(i);
             filters.insert(0, f);
         }
-        let mut d = rfd::FileDialog::new().set_file_name(format!("{}.{ext}", self.doc.title()));
+        let mut d = rfd::FileDialog::new().set_file_name(format!("{}.{ext}", self.doc_title()));
         for (name, exts) in filters {
             d = d.add_filter(name, exts);
         }
@@ -139,7 +139,7 @@ impl App {
         if self.busy() {
             return;
         }
-        let mut d = rfd::FileDialog::new().set_file_name(format!("{}.pdf", self.doc.title())).add_filter("PDF", &["pdf"]);
+        let mut d = rfd::FileDialog::new().set_file_name(format!("{}.pdf", self.doc_title())).add_filter("PDF", &["pdf"]);
         let have_lo = convert::libreoffice().is_some();
         if have_lo {
             for (ext, _, name) in convert::EXPORTS {
@@ -156,7 +156,7 @@ impl App {
         let name = file_name(&path);
         match ext.as_str() {
             "pdf" => {
-                let (doc, fonts, title) = (self.doc.clone(), self.fonts.clone(), self.doc.title());
+                let (doc, fonts, title) = (self.doc.clone(), self.fonts.clone(), self.doc_title());
                 self.start_job(tf("Exporting “{}”…", &[&name]), move || {
                     let layout = layout::layout_document(&doc, &fonts, &LayoutOptions::default());
                     Done::Exported(pdf::export(&layout, &title, PDF_DPI, &path))

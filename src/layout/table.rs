@@ -327,7 +327,9 @@ fn draw_border(items: &mut Vec<Item>, b: &Option<Border>, x: f32, y: f32, w: f32
 }
 
 /// Draw a row at (x0, y). `heights` provides heights of subsequent rows for vertical merges.
-fn draw_row(row: &RowBox, grid: &Grid, x0: f32, y: f32, following: &[f32], items: &mut Vec<Item>, lines: &mut Vec<super::LineInfo>, floats: &mut Vec<(Item, bool)>) {
+/// `objects`: where header/footer objects of the cells go (tables laid out as a fragment).
+#[allow(clippy::too_many_arguments)]
+fn draw_row(row: &RowBox, grid: &Grid, x0: f32, y: f32, following: &[f32], items: &mut Vec<Item>, lines: &mut Vec<super::LineInfo>, floats: &mut Vec<(Item, bool)>, mut objects: Option<&mut Vec<(super::Story, super::PageObject, bool)>>) {
     let mut borders = Vec::new();
     for c in &row.cells {
         if c.continuation {
@@ -363,6 +365,9 @@ fn draw_row(row: &RowBox, grid: &Grid, x0: f32, y: f32, following: &[f32], items
         items.extend(fr.items);
         lines.extend(fr.lines);
         floats.extend(fr.floats);
+        if let Some(o) = objects.as_deref_mut() {
+            o.extend(fr.objects);
+        }
         borders.push((c.edges.clone(), cx, y, cw, ch));
     }
     for (e, cx, cy, cw, ch) in borders {
@@ -398,7 +403,7 @@ pub fn layout_table_frag(ctx: &Ctx, t: &Table, width: f32, story: &Story, path: 
     let mut y = 0.0;
     for (i, r) in rows.iter().enumerate() {
         let following: Vec<f32> = rows[i + 1..].iter().map(|r| r.height).collect();
-        draw_row(r, &grid, grid.left, y, &following, &mut fr.items, &mut fr.lines, &mut fr.floats);
+        draw_row(r, &grid, grid.left, y, &following, &mut fr.items, &mut fr.lines, &mut fr.floats, Some(&mut fr.objects));
         y += r.height;
         fr.breaks.push(y);
     }
@@ -501,7 +506,7 @@ pub fn place_table(flow: &mut Flow, t: &Table, path: Vec<usize>) {
                 let y = flow.y;
                 let page = flow.pages.last_mut().unwrap();
                 let mut fl = Vec::new();
-                draw_row(h, &grid, x0, y, &[], &mut page.items, &mut page.lines, &mut fl);
+                draw_row(h, &grid, x0, y, &[], &mut page.items, &mut page.lines, &mut fl, None);
                 flow.y += h.height;
             }
             on_new_page = false;
@@ -528,7 +533,7 @@ pub fn place_table(flow: &mut Flow, t: &Table, path: Vec<usize>) {
                     let y = flow.y;
                     let page = flow.pages.last_mut().unwrap();
                     let mut fl = Vec::new();
-                    draw_row(&row, &grid, x0, y, &[], &mut page.items, &mut page.lines, &mut fl);
+                    draw_row(&row, &grid, x0, y, &[], &mut page.items, &mut page.lines, &mut fl, None);
                     rows[i] = rest;
                     flow.next_column(true);
                     on_new_page = true;
@@ -546,7 +551,7 @@ pub fn place_table(flow: &mut Flow, t: &Table, path: Vec<usize>) {
         let y = flow.y;
         let page = flow.pages.last_mut().unwrap();
         let mut fl = Vec::new();
-        draw_row(&rows[i], &grid, x0, y, &following, &mut page.items, &mut page.lines, &mut fl);
+        draw_row(&rows[i], &grid, x0, y, &following, &mut page.items, &mut page.lines, &mut fl, None);
         for (it, _) in fl {
             page.items.push(it);
         }

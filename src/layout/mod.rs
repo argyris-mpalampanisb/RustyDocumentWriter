@@ -9,7 +9,9 @@
 
 mod drawing;
 mod para;
+mod reuse;
 mod table;
+pub mod warp;
 
 pub use drawing::{alternate_drawing as alternate_drawing_pub, dml_color, geom_path, DrawingObj, DrawKind};
 
@@ -44,13 +46,17 @@ pub struct TextFx {
     pub imprint: bool,
     /// Word 2010+ effects (WordArt): when present they replace the legacy ones above.
     pub rich: Option<Arc<crate::props::RichFx>>,
+    /// Warped text (WordArt Transform, `a:prstTxWarp`): one affine matrix per glyph, mapping
+    /// glyph space (points: x right from the glyph's origin, y down from the baseline) to the
+    /// page, as `(m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5])`. Set by `warp::apply`.
+    pub warp: Option<Arc<Vec<[f32; 6]>>>,
 }
 
 impl TextFx {
     pub fn of(rp: &crate::props::RunProps) -> TextFx {
         // Emboss and engrave replace outline/shadow, as in the reference.
         let relief = rp.emboss || rp.imprint;
-        TextFx { outline: rp.outline && !relief, shadow: rp.shadow && !relief, emboss: rp.emboss, imprint: rp.imprint && !rp.emboss, rich: rp.fx14.clone() }
+        TextFx { outline: rp.outline && !relief, shadow: rp.shadow && !relief, emboss: rp.emboss, imprint: rp.imprint && !rp.emboss, rich: rp.fx14.clone(), warp: None }
     }
 }
 
@@ -95,10 +101,16 @@ impl std::fmt::Debug for Item {
 impl Item {
     pub fn translate(&mut self, dx: f32, dy: f32) {
         match self {
-            Item::Glyphs { y, glyphs, .. } => {
+            Item::Glyphs { y, glyphs, fx, .. } => {
                 *y += dy;
                 for g in glyphs {
                     g.1 += dx;
+                }
+                if let Some(w) = &mut fx.warp {
+                    for m in Arc::make_mut(w) {
+                        m[4] += dx;
+                        m[5] += dy;
+                    }
                 }
             }
             Item::Rect { x, y, .. } | Item::Image { x, y, .. } | Item::Placeholder { x, y, .. } => {
@@ -127,7 +139,24 @@ impl Item {
         let f = |sel: fn(&(f32, f32)) -> f32, max: bool| pts.iter().map(sel).fold(if max { f32::MIN } else { f32::MAX }, |a, b| if max { a.max(b) } else { a.min(b) });
         Some((f(|p| p.0, false), f(|p| p.1, false), f(|p| p.0, true), f(|p| p.1, true)))
     }
+    /// Page-space bounding box (x0, y0, x1, y1) of warped glyphs (`TextFx::warp`).
+    pub fn warped_bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let Item::Glyphs { size, fx, .. } = self else { return None };
+        let w = fx.warp.as_ref()?;
+        let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for m in w.iter() {
+            for (x, y) in [(-0.1 * size, -size), (size * 1.1, -size), (-0.1 * size, size * 0.4), (size * 1.1, size * 0.4)] {
+                let (px, py) = (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+                b = (b.0.min(px), b.1.min(py), b.2.max(px), b.3.max(py));
+            }
+        }
+        (b.0 <= b.2).then_some(b)
+    }
+
     fn top_bottom(&self) -> (f32, f32) {
+        if let Some(b) = self.warped_bounds() {
+            return (b.1, b.3);
+        }
         match self {
             Item::Glyphs { y, size, .. } => (*y - size, *y + size * 0.3),
             Item::Rect { y, h, .. } | Item::Image { y, h, .. } | Item::Placeholder { y, h, .. } => (*y, *y + *h),
@@ -206,6 +235,9 @@ pub struct Page {
     pub objects: Vec<PageObject>,
     /// Where behind-text objects go in `items` (after the header/footer items).
     pub behind_at: usize,
+    /// Floating objects of the header and footer (their story, paragraph path in it and offset),
+    /// for double-click editing. Body objects are in `objects`.
+    pub hf_objects: Vec<(Story, PageObject)>,
 }
 
 /// A floating object on a page (page coordinates, points) and where its drawing lives:
@@ -226,7 +258,7 @@ pub struct PageObject {
     pub rot: f32,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LayoutOptions {
     pub show_marks: bool,
     /// How tracked changes are shown.
@@ -320,6 +352,65 @@ pub struct Layout {
     pub pages: Vec<Page>,
     /// Outline entries (heading text, level, page index, y) for the navigation pane.
     pub outline: Vec<(String, u8, usize, f32, Vec<usize>)>,
+    /// What the next layout of the same document can reuse (see `layout_document_reusing`).
+    pub(crate) reuse: Option<Box<reuse::Reuse>>,
+    /// Body blocks this layout laid out itself (the rest was reused).
+    laid_out: usize,
+}
+
+impl Layout {
+    /// A layout of just these pages (no outline, nothing to reuse).
+    pub fn from_pages(pages: Vec<Page>) -> Layout {
+        Layout { pages, outline: Vec::new(), reuse: None, laid_out: 0 }
+    }
+
+    /// How many body blocks this layout laid out itself (the others were reused from the previous one).
+    pub fn laid_out_blocks(&self) -> usize {
+        self.laid_out
+    }
+
+    /// Everything on every page as text, for comparing two layouts exactly (tests).
+    #[doc(hidden)]
+    pub fn dump(&self) -> String {
+        use std::fmt::Write;
+        let mut s = String::new();
+        for (i, p) in self.pages.iter().enumerate() {
+            let _ = writeln!(s, "page {i}: {}x{} n{} s{} bg{:?} m{:?} h{:?} f{:?} behind{}", p.width, p.height, p.number, p.section, p.background, p.margins, p.header_area, p.footer_area, p.behind_at);
+            for it in &p.items {
+                let _ = match it {
+                    Item::Glyphs { font, size, color, y, glyphs, chars, synth_bold, synth_italic, scale_x, fx } => writeln!(
+                        s,
+                        "  G {:p} {size} {color:?} {y} {:?} {chars:?} {synth_bold} {synth_italic} {scale_x} {fx:?}",
+                        Arc::as_ptr(font),
+                        glyphs.iter().map(|g| (g.0.0, g.1)).collect::<Vec<_>>()
+                    ),
+                    Item::Rect { x, y, w, h, color } => writeln!(s, "  R {x} {y} {w} {h} {color:?}"),
+                    Item::Image { key, x, y, w, h, crop, rot, flip, .. } => writeln!(s, "  I {key} {x} {y} {w} {h} {crop:?} {rot} {flip:?}"),
+                    Item::Path { pts, closed, fill, stroke } => writeln!(s, "  P {pts:?} {closed} {fill:?} {stroke:?}"),
+                    Item::Placeholder { x, y, w, h, label } => writeln!(s, "  H {x} {y} {w} {h} {label}"),
+                    Item::TextArt { font, size, color, alpha, glyphs, chars, m } => writeln!(
+                        s,
+                        "  T {:p} {size} {color:?} {alpha} {:?} {chars:?} {m:?}",
+                        Arc::as_ptr(font),
+                        glyphs.iter().map(|g| (g.0.0, g.1)).collect::<Vec<_>>()
+                    ),
+                };
+            }
+            for l in &p.lines {
+                let _ = writeln!(s, "  L {l:?}");
+            }
+            for o in &p.objects {
+                let _ = writeln!(s, "  O {o:?}");
+            }
+            for o in &p.hf_objects {
+                let _ = writeln!(s, "  HO {o:?}");
+            }
+        }
+        for o in &self.outline {
+            let _ = writeln!(s, "outline {o:?}");
+        }
+        s
+    }
 }
 
 /// A laid-out region that is not paginated (table cell, header, text box).
@@ -331,6 +422,8 @@ pub struct Frag {
     /// y positions (relative) where the fragment may be split across pages.
     pub breaks: Vec<f32>,
     pub floats: Vec<(Item, bool)>,
+    /// Floating objects of header/footer text (story, object, positioned relative to the page).
+    pub objects: Vec<(Story, PageObject, bool)>,
 }
 
 impl Frag {
@@ -343,6 +436,12 @@ impl Frag {
         }
         for b in &mut self.breaks {
             *b += dy;
+        }
+        for (_, o, page_rel) in &mut self.objects {
+            if !*page_rel {
+                o.x += dx;
+                o.y += dy;
+            }
         }
         for (f, page_rel) in &mut self.floats {
             if !*page_rel {
@@ -385,7 +484,7 @@ impl Frag {
 }
 
 /// Floating object exclusion zone (page coordinates).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Exclusion {
     pub x0: f32,
     pub y0: f32,
@@ -500,6 +599,7 @@ impl<'a> Ctx<'a> {
 // ---------------------------------------------------------------------------
 // Pagination
 
+#[derive(Clone, PartialEq)]
 struct PageCtx {
     hdr: [Option<String>; 3],
     ftr: [Option<String>; 3],
@@ -534,6 +634,11 @@ pub(crate) struct Flow<'c, 'a> {
     pub section_carry: f32,
     /// A drop-cap paragraph waiting to be placed beside the next paragraph.
     pub pending_drop: Option<para::DropCap>,
+    /// Wrap areas of floats anchored further down a page whose text above them was already
+    /// laid out (by page index): applied from the top of the page when it is laid out again.
+    pub pre_exclusions: HashMap<usize, Vec<Exclusion>>,
+    /// A page that has to be laid out again for a new `pre_exclusions` area.
+    pub retry: Option<usize>,
 }
 
 impl<'c, 'a> Flow<'c, 'a> {
@@ -611,6 +716,7 @@ impl<'c, 'a> Flow<'c, 'a> {
             footer_area: (body_bottom, s.page_h - s.margin_footer),
             objects: Vec::new(),
             behind_at: 0,
+            hf_objects: Vec::new(),
         });
         self.body_top = body_top;
         self.body_bottom = body_bottom;
@@ -620,6 +726,9 @@ impl<'c, 'a> Flow<'c, 'a> {
         self.at_top = true;
         self.pending_after = 0.0;
         self.exclusions.clear();
+        if let Some(v) = self.pre_exclusions.get(&(self.pages.len() - 1)) {
+            self.exclusions.extend(v.iter().cloned());
+        }
         self.footnote_height = 0.0;
         self.page_footnotes.clear();
     }
@@ -908,12 +1017,27 @@ fn page_borders(sp: &SectionProps, items: &mut Vec<Item>) {
 }
 
 pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> Layout {
+    layout_document_reusing(doc, fonts, opts, None)
+}
+
+/// Lay out `doc`, reusing what is unchanged from `prev`, an earlier layout of the same document
+/// (the editor passes its last one after every edit). The result is the same as `layout_document`.
+pub fn layout_document_reusing(doc: &Document, fonts: &FontDb, opts: &LayoutOptions, prev: Option<Layout>) -> Layout {
     let ctx = Ctx::new(doc, fonts, opts);
     let mut sections = doc.sections();
     if let Some(g) = &opts.view {
         for (_, sp) in &mut sections {
             g.apply(sp);
         }
+    }
+    // Incremental layout (not in the Outline view, which edits earlier lines while it flows).
+    let incremental = opts.outline.is_none();
+    let global = if incremental { reuse::global_hash(doc, fonts, opts) } else { 0 };
+    let hashes: Vec<u64> = if incremental { doc.body.iter().map(reuse::block_hash).collect() } else { Vec::new() };
+    let mut old = if incremental { reuse::Old::take(prev) } else { None };
+    let plan = old.as_ref().and_then(|o| reuse::plan(&o.reuse, &ctx, global, &hashes, &sections));
+    if plan.is_none() {
+        old = None;
     }
     let mut flow = Flow {
         ctx: &ctx,
@@ -941,16 +1065,119 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
         last_border_group: None,
         section_carry: 0.0,
         pending_drop: None,
+        pre_exclusions: HashMap::new(),
+        retry: None,
     };
     flow.begin_section(0, sections[0].1.clone(), true);
 
     let mut sec_i = 0usize;
     let n = doc.body.len();
     let mut i = 0usize;
+    let mut marks: Vec<reuse::Mark> = Vec::new();
+    let mut last_mark_page = usize::MAX;
+    // The old layout's marks, pages, floats and outline after the resume point (for converging).
+    let mut tail: Option<reuse::Tail> = None;
+    let mut raw_tail: Vec<(usize, usize, usize)> = Vec::new();
+    if let (Some(o), Some(pl)) = (old.take(), plan.as_ref()) {
+        let reuse::Old { reuse: r, mut pages } = o;
+        let reuse::Reuse { marks: mut om, raw, end, floats: mut of, outline: mut oo, .. } = r;
+        let tail_marks = om.split_off(pl.mark);
+        let m = &tail_marks[0];
+        let tail_pages = pages.split_off(m.page + 1);
+        let cur = pages.last_mut().unwrap();
+        cur.items.truncate(m.items);
+        cur.lines.truncate(m.lines);
+        cur.objects.truncate(m.objects);
+        let tail_floats = of.split_off(m.floats.min(of.len()));
+        let tail_outline = oo.split_off(m.outline.min(oo.len()));
+        flow.pages = pages;
+        *ctx.floats.borrow_mut() = of;
+        flow.outline = oo;
+        sec_i = m.state.clone().restore(&mut flow);
+        i = m.block;
+        marks = om;
+        tail = Some(reuse::Tail { marks: tail_marks, pages: tail_pages, floats: tail_floats, outline: tail_outline, end, raw });
+    }
+    let mut laid_out = 0usize;
+    let mut retries: HashMap<usize, u32> = HashMap::new();
     // Outline view: (collapsed heading level hiding what follows, current heading level).
     let mut hide_below: Option<u8> = None;
     let mut cur_heading: Option<u8> = None;
     while i < n {
+        // A mark at the first block starting on each page; past the changed blocks, check whether
+        // the flow is back where the old layout was, and reuse the rest of it.
+        if incremental && flow.pages.len() - 1 != last_mark_page && flow.pending_drop.is_none() {
+            let state = reuse::FlowState::take(&flow, sec_i);
+            let page = flow.pages.len() - 1;
+            let mark = reuse::Mark {
+                block: i,
+                page,
+                items: flow.page().items.len(),
+                lines: flow.page().lines.len(),
+                objects: flow.page().objects.len(),
+                outline: flow.outline.len(),
+                floats: ctx.floats.borrow().len(),
+                state,
+            };
+            last_mark_page = page;
+            if let (Some(pl), Some(reuse::Tail { marks: tm, .. })) = (plan.as_ref(), tail.as_ref())
+                && i >= pl.tail
+                && i > pl.changed
+            {
+                let oi = (i as isize - pl.delta) as usize;
+                if let Ok(k) = tm.binary_search_by_key(&oi, |m| m.block)
+                    && tm[k].page == page
+                    && tm[k].state == mark.state
+                {
+                    let reuse::Tail { marks: tm, pages: tp, floats: tf, outline: to, end, raw } = tail.take().unwrap();
+                    let om = &tm[k];
+                    let first = tm[0].page + 1;
+                    // The rest of the converging page, then the old pages after it.
+                    let mut old_pages = tp.into_iter().skip(om.page - first);
+                    let Some(mut old_page) = old_pages.next() else { unreachable!() };
+                    reuse::shift_page(&mut old_page, om.lines, om.objects, pl.delta);
+                    let cur = flow.page();
+                    cur.items.extend(old_page.items.drain(om.items..));
+                    cur.lines.extend(old_page.lines.drain(om.lines..));
+                    cur.objects.extend(old_page.objects.drain(om.objects..));
+                    let d_outline = flow.outline.len() as isize - om.outline as isize;
+                    let d_floats = ctx.floats.borrow().len() as isize - om.floats as isize;
+                    let d_items = mark.items as isize - om.items as isize;
+                    let d_lines = mark.lines as isize - om.lines as isize;
+                    let d_objects = mark.objects as isize - om.objects as isize;
+                    for mut p in old_pages {
+                        reuse::shift_page(&mut p, 0, 0, pl.delta);
+                        flow.pages.push(p);
+                    }
+                    ctx.floats.borrow_mut().extend(tf.into_iter().skip(om.floats - tm[0].floats));
+                    for mut e in to.into_iter().skip(om.outline - tm[0].outline) {
+                        if let Some(b) = e.4.first_mut() {
+                            *b = (*b as isize + pl.delta) as usize;
+                        }
+                        flow.outline.push(e);
+                    }
+                    // The old body-flow lengths of the reused pages (the converging page grows by
+                    // what the new layout put before the mark).
+                    raw_tail = raw[om.page..].to_vec();
+                    if let Some(r) = raw_tail.first_mut() {
+                        *r = ((r.0 as isize + d_items) as usize, (r.1 as isize + d_lines) as usize, (r.2 as isize + d_objects) as usize);
+                    }
+                    marks.push(mark);
+                    for m in tm.into_iter().skip(k + 1) {
+                        marks.push(reuse::Mark {
+                            block: (m.block as isize + pl.delta) as usize,
+                            outline: (m.outline as isize + d_outline) as usize,
+                            floats: (m.floats as isize + d_floats) as usize,
+                            ..m
+                        });
+                    }
+                    end.restore(&mut flow);
+                    break;
+                }
+            }
+            marks.push(mark);
+        }
+        laid_out += 1;
         let block = &doc.body[i];
         let mut outline_ind: Option<(f32, u8)> = None;
         if let Some(ov) = &opts.outline {
@@ -1034,8 +1261,46 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
             sec_i += 1;
             flow.begin_section(sec_i, sections[sec_i].1.clone(), false);
         }
+        // A float wraps text that earlier blocks already put on its page: lay the page out again
+        // from its start, with the float's area known from the top.
+        // (At most three times per page: a float placed relative to its paragraph moves with the text.)
+        if let Some(pi) = flow.retry.take()
+            && incremental
+            && retries.get(&pi).is_none_or(|n| *n < 3)
+            && let Some(k) = rewind_mark(&marks, &flow.pages, pi)
+        {
+            *retries.entry(pi).or_insert(0) += 1;
+            let m = marks.swap_remove(k);
+            marks.truncate(k);
+            flow.pages.truncate(m.page + 1);
+            let cur = flow.pages.last_mut().unwrap();
+            cur.items.truncate(m.items);
+            cur.lines.truncate(m.lines);
+            cur.objects.truncate(m.objects);
+            ctx.floats.borrow_mut().truncate(m.floats);
+            flow.outline.truncate(m.outline);
+            sec_i = m.state.restore(&mut flow);
+            if m.page == pi {
+                // The page was already begun when the area was found.
+                let pre = flow.pre_exclusions.get(&pi).cloned().unwrap_or_default();
+                flow.exclusions.extend(pre);
+            }
+            i = m.block;
+            last_mark_page = usize::MAX;
+            continue;
+        }
         i += 1;
     }
+    // What the next layout can reuse: the body flow's state and page contents, before the final pass.
+    let end = if incremental { Some(reuse::FlowState::take(&flow, sections.len() - 1)) } else { None };
+    let mut raw: Vec<(usize, usize, usize)> = flow.pages.iter().map(|p| (p.items.len(), p.lines.len(), p.objects.len())).collect();
+    if !raw_tail.is_empty() {
+        let at = raw.len() - raw_tail.len();
+        raw.truncate(at);
+        raw.extend(raw_tail);
+    }
+    let body_floats: Vec<PendingFloat> = if incremental { ctx.floats.borrow().clone() } else { Vec::new() };
+    let body_outline = if incremental { flow.outline.clone() } else { Vec::new() };
     flow.place_endnotes();
     flow.draw_footnotes();
     flow.draw_col_separators();
@@ -1069,8 +1334,10 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
         let x = sp.margin_left + sp.gutter;
         let mut extra_items = Vec::new();
         let mut extra_lines = Vec::new();
+        let mut hf_objects = Vec::new();
         if let Some(mut fr) = flow.header_frag(&h, page.number, total) {
             fr.translate(x, sp.margin_header);
+            hf_objects.extend(fr.objects.drain(..).map(|(s, o, _)| (s, o)));
             for (it, _) in fr.floats.drain(..) {
                 extra_items.push(it);
             }
@@ -1080,6 +1347,7 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
         if let Some(mut fr) = flow.header_frag(&f, page.number, total) {
             let y = sp.page_h - sp.margin_footer - fr.height;
             fr.translate(x, y);
+            hf_objects.extend(fr.objects.drain(..).map(|(s, o, _)| (s, o)));
             for (it, _) in fr.floats.drain(..) {
                 extra_items.push(it);
             }
@@ -1088,6 +1356,7 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
         }
         // Headers/footers are drawn beneath body text (and behind-text objects above them).
         page.behind_at = extra_items.len();
+        page.hf_objects = hf_objects;
         extra_items.append(&mut page.items);
         page.items = extra_items;
         page.lines.extend(extra_lines);
@@ -1117,7 +1386,18 @@ pub fn layout_document(doc: &Document, fonts: &FontDb, opts: &LayoutOptions) -> 
             page.items.extend(items);
         }
     }
-    Layout { pages, outline: flow.outline }
+    let reuse = end.map(|end| {
+        Box::new(reuse::Reuse { global, blocks: hashes, sections: sections.clone(), marks, raw, end, floats: body_floats, outline: body_outline })
+    });
+    Layout { pages, outline: flow.outline, reuse, laid_out }
+}
+
+/// The mark to lay page `pi` out again from: the one at the top of that page when no paragraph
+/// runs onto it from the page before, else the last one before it. Marks taken while an area was
+/// already applied (`FlowState::pre`) are skipped.
+fn rewind_mark(marks: &[reuse::Mark], pages: &[Page], pi: usize) -> Option<usize> {
+    let first_block = pages.get(pi)?.lines.iter().find(|l| l.story == Story::Body).and_then(|l| l.path.first().copied());
+    marks.iter().rposition(|m| !m.state.pre() && (m.page < pi || (m.page == pi && first_block.is_none_or(|b| b >= m.block))))
 }
 
 /// Comments still open at the start of each paragraph that is inside a comment's range

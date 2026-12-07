@@ -68,7 +68,7 @@ fn floats_in_table_cells_take_up_room() {
     let mut doc = Document::new_blank();
     let at = edit::start_of_doc(&doc);
     let cell = edit::insert_block_at(&mut doc, &at, Block::Table(edit::new_table(1, 1, 6000)));
-    let art = rusty_document_writer::wordart::WordArt { style: 0, text: "Big".into(), font: "Arial".into(), size: 48.0 };
+    let art = rusty_document_writer::wordart::WordArt { style: 0, text: "Big".into(), font: "Arial".into(), size: 48.0, ..Default::default() };
     let item = rusty_document_writer::wordart::run_item(&art, &fonts, doc.next_drawing_id(), None);
     let after_art = edit::insert_item(&mut doc, &cell, item, None);
     let next = edit::split_paragraph(&mut doc, &after_art);

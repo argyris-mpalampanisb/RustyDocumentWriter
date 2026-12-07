@@ -78,9 +78,9 @@ impl App {
                 return;
             }
         };
-        let title = self.doc.title();
+        let title = self.doc_title();
         let all = self.print_layout();
-        let subset = Layout { pages: pages.iter().filter_map(|&i| all.pages.get(i).cloned()).collect(), outline: Vec::new() };
+        let subset = Layout::from_pages(pages.iter().filter_map(|&i| all.pages.get(i).cloned()).collect());
         let mut job = self.print.job.clone();
         job.title = title.clone();
         let label = tf("Printing “{}”…", &[&title]);

@@ -289,7 +289,7 @@ impl App {
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .filter(|e| files::WORD_EXTS.contains(&e.as_str()))
             .unwrap_or_else(|| if self.doc.has_macros() { "docm".into() } else { "docx".into() });
-        let meta = Meta { original: self.doc.path.clone().or_else(|| self.recovered_from.clone()), title: self.doc.title() };
+        let meta = Meta { original: self.doc.path.clone().or_else(|| self.recovered_from.clone()), title: self.doc_title() };
         (self.doc.to_package(), ext, meta)
     }
 
@@ -369,7 +369,7 @@ impl App {
                 self.after_load();
                 self.modified = true;
                 self.recovered_from = o.original.clone();
-                let meta = Meta { original: o.original.clone(), title: self.doc.title() };
+                let meta = Meta { original: o.original.clone(), title: self.doc_title() };
                 self.recovery.adopt(o, meta, self.doc_gen);
             }
             Err(e) => self.dialog = Dialog::Message(tr("Couldn't open the document").into(), e),

@@ -36,7 +36,7 @@ use rusty_document_writer::props::{Align, LineRule};
 use rusty_document_writer::render::Renderer;
 use rusty_document_writer::xml::Element;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Tab {
     Home,
     Insert,
@@ -131,7 +131,8 @@ pub enum Cmd {
     /// Open the WordArt dialog for a new WordArt in style `i`.
     NewWordArt(usize),
     /// Open the WordArt dialog for the drawing at (body paragraph path, offset).
-    EditWordArt(Vec<usize>, usize),
+    /// Open the WordArt dialog on the drawing at (story, paragraph path, offset).
+    EditWordArt(Story, Vec<usize>, usize),
     /// Insert or update the WordArt from the open dialog.
     ApplyWordArt,
     InsertSymbol(char),
@@ -670,7 +671,8 @@ impl App {
         self.doc.author = self.settings.user_name.clone();
         // Mailings ▸ Preview Results shows the merged text of the current recipient.
         let preview = if self.mail.preview { self.mail.preview_doc(&self.doc) } else { None };
-        self.layout = Some(layout::layout_document(preview.as_ref().unwrap_or(&self.doc), &self.fonts, &opts));
+        // Reuses what the edit didn't change from the previous layout (see layout::reuse).
+        self.layout = Some(layout::layout_document_reusing(preview.as_ref().unwrap_or(&self.doc), &self.fonts, &opts, self.layout.take()));
         self.geom = geom;
         self.layout_dirty = false;
         self.layout_version += 1;
@@ -678,6 +680,13 @@ impl App {
         self.anchor = edit::clamp(&self.doc, &self.anchor);
         self.update_toolbar();
         views::outline_visible_caret(self);
+    }
+
+    /// The document's name as shown: the library's names for new documents ("Document1",
+    /// "Compare Result") in the interface language, anything else as it is.
+    pub fn doc_title(&self) -> String {
+        let t = self.doc.title();
+        if self.doc.path.is_none() && matches!(self.doc.name_hint.as_deref(), None | Some("Compare Result")) { tr(&t).to_string() } else { t }
     }
 
     pub fn invalidate(&mut self) {
@@ -1431,13 +1440,13 @@ impl App {
             Cmd::NewWordArt(style) => {
                 let theme_font = self.doc.theme.major_latin.clone();
                 let font = if theme_font.is_empty() { "Arial".to_string() } else { theme_font };
-                let art = rusty_document_writer::wordart::WordArt { style, text: tr("Your text here").into(), font, size: 40.0 };
+                let art = rusty_document_writer::wordart::WordArt { style, text: tr("Your text here").into(), font, size: 40.0, ..Default::default() };
                 self.wordart_edit = Some(wordart_ui::WordArtEdit::new(None, art));
             }
-            Cmd::EditWordArt(path, off) => {
-                let art = edit::drawing_at_mut(&mut self.doc, &Story::Body, &path, off).and_then(|d| rusty_document_writer::wordart::read(d));
+            Cmd::EditWordArt(story, path, off) => {
+                let art = edit::drawing_at_mut(&mut self.doc, &story, &path, off).and_then(|d| rusty_document_writer::wordart::read(d));
                 if let Some(art) = art {
-                    self.wordart_edit = Some(wordart_ui::WordArtEdit::new(Some((path, off)), art));
+                    self.wordart_edit = Some(wordart_ui::WordArtEdit::new(Some((story, path, off)), art));
                 }
             }
             Cmd::ApplyWordArt => {
@@ -1446,8 +1455,8 @@ impl App {
                     self.checkpoint("wordart");
                     let fonts = self.fonts.clone();
                     match ed.target {
-                        Some((path, off)) => {
-                            if let Some(item) = edit::drawing_item_mut(&mut self.doc, &Story::Body, &path, off) {
+                        Some((story, path, off)) => {
+                            if let Some(item) = edit::drawing_item_mut(&mut self.doc, &story, &path, off) {
                                 let old = match item {
                                     RunItem::Drawing(d) | RunItem::Other(d) => d.clone(),
                                     _ => unreachable!(),
@@ -1796,7 +1805,7 @@ impl eframe::App for App {
         if let Some(p) = dropped.into_iter().find(|p| files::is_openable(p)) {
             self.run(Cmd::OpenPath(p), &ctx);
         }
-        let title = format!("{}{} - RustyDocumentWriter", self.doc.title(), if self.modified { "*" } else { "" });
+        let title = format!("{}{} - RustyDocumentWriter", self.doc_title(), if self.modified { "*" } else { "" });
         if self.frame_count % 30 == 1 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
         }
@@ -1893,7 +1902,8 @@ impl App {
                     ui.set_width(380.0);
                     ui.heading(title);
                     ui.add_space(6.0);
-                    ui.label(body);
+                    // Bodies can carry the library's (or the system's) English messages.
+                    ui.label(i18n::tr_msg(&body));
                     ui.add_space(10.0);
                     if ui.button(format!("  {}  ", tr("OK"))).clicked() {
                         close = true;
@@ -1926,7 +1936,7 @@ impl App {
             }
             Dialog::ConfirmClose { then } => {
                 let then = (**then).clone();
-                let name = self.doc.title();
+                let name = self.doc_title();
                 egui::Modal::new(egui::Id::NULL.with("confirm")).show(ctx, |ui| {
                     ui.set_width(380.0);
                     ui.heading("RustyDocumentWriter");

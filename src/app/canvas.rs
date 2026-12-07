@@ -1096,7 +1096,7 @@ fn pane(app: &mut App, ui: &mut Ui, area: Rect, pane_id: usize, cmds: &mut Vec<C
             && let Some((_, o)) = resp.interact_pointer_pos().and_then(|p| obj_at(app, &pl, origin, p))
         {
             let is_wordart = o.off < MATH_OFF && edit::drawing_at_mut(&mut app.doc, &Story::Body, &o.path, o.off).is_some_and(|d| rusty_document_writer::wordart::read(d).is_some());
-            cmds.push(if is_wordart { Cmd::EditWordArt(o.path, o.off) } else { Cmd::EditObject(o.path, o.off) });
+            cmds.push(if is_wordart { Cmd::EditWordArt(Story::Body, o.path, o.off) } else { Cmd::EditObject(o.path, o.off) });
         }
         if resp.clicked() || resp.drag_started() || resp.secondary_clicked() {
             app.active_pane = pane_id;
@@ -1107,7 +1107,19 @@ fn pane(app: &mut App, ui: &mut Ui, area: Rect, pane_id: usize, cmds: &mut Vec<C
                 // In the header/footer zone: start editing it.
                 let pi = pl.clips.iter().position(|r| r.translate(origin.to_vec2()).contains(p));
                 let mut handled = false;
+                // WordArt in a header or footer: open it in the WordArt dialog.
                 if let (Some(pi), Some(layout)) = (pi, app.layout.as_ref()) {
+                    let sr = rects[pi].translate(origin.to_vec2());
+                    let (x, y) = ((p.x - sr.left()) / kk, (p.y - sr.top()) / kk);
+                    let hit_obj = layout.pages[pi].hf_objects.iter().rev().find(|(_, o)| x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h).cloned();
+                    if let Some((story, o)) = hit_obj
+                        && edit::drawing_at_mut(&mut app.doc, &story, &o.path, o.off).is_some_and(|d| rusty_document_writer::wordart::read(d).is_some())
+                    {
+                        cmds.push(Cmd::EditWordArt(story, o.path, o.off));
+                        handled = true;
+                    }
+                }
+                if let (false, Some(pi), Some(layout)) = (handled, pi, app.layout.as_ref()) {
                     let page = &layout.pages[pi];
                     let sr = rects[pi].translate(origin.to_vec2());
                     let y = (p.y - sr.top()) / kk;

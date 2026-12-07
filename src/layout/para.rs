@@ -1639,7 +1639,7 @@ pub fn emit_obj(ctx: &Ctx, obj: &DrawingObj, x: f32, y: f32, items: &mut Vec<Ite
         DrawKind::Image { key, data, crop } => {
             items.push(Item::Image { key: key.clone(), data: data.clone(), x, y, w: obj.w, h: obj.h, crop: *crop, rot: obj.rot, flip: obj.flip });
         }
-        DrawKind::Shape { fill, line, text, insets, v_anchor, geom, arrows } => {
+        DrawKind::Shape { fill, line, text, insets, v_anchor, geom, arrows, warp } => {
             if matches!(geom.as_str(), "line" | "straightConnector1" | "bentConnector3" | "curvedConnector3") {
                 if let Some((c, w)) = line {
                     let pts = place(vec![(0.0, 0.0), (obj.w, obj.h)]);
@@ -1676,7 +1676,11 @@ pub fn emit_obj(ctx: &Ctx, obj: &DrawingObj, x: f32, y: f32, items: &mut Vec<Ite
             if !text.is_empty() {
                 let inner_w = (obj.w - insets[0] - insets[2]).max(1.0);
                 let mut counters = ListCounters::default();
-                let mut fr = layout_blocks(ctx, text, inner_w, &Story::Body, &[usize::MAX], None, &mut counters, None);
+                // Warped text never wraps (WordArt writes wrap="none"): the warp maps the text's own
+                // extent onto the box, so the box's width doesn't matter here.
+                let warped = super::warp::supported(warp);
+                let lay_w = if warped { inner_w.max(100_000.0) } else { inner_w };
+                let mut fr = layout_blocks(ctx, text, lay_w, &Story::Body, &[usize::MAX], None, &mut counters, None);
                 let inner_h = obj.h - insets[1] - insets[3];
                 let dy = match v_anchor.as_str() {
                     "ctr" => (inner_h - fr.height) / 2.0,
@@ -1684,6 +1688,10 @@ pub fn emit_obj(ctx: &Ctx, obj: &DrawingObj, x: f32, y: f32, items: &mut Vec<Ite
                     _ => 0.0,
                 };
                 fr.translate(x + insets[0], y + insets[1] + dy.max(0.0));
+                if super::warp::supported(warp) {
+                    // WordArt Transform: the text fills the box along the preset's path or envelope.
+                    super::warp::apply(&mut fr.items, (x + insets[0], y + insets[1], inner_w, inner_h.max(1.0)), warp);
+                }
                 items.extend(fr.items);
             }
         }
@@ -1868,6 +1876,10 @@ pub fn layout_blocks(
                 y += bb;
                 for (f, x, fy, page_rel) in placed {
                     let a = f.anchor.as_ref().unwrap();
+                    // Header/footer objects can be found again (double-click to edit WordArt).
+                    if let (Story::HeaderFooter(_), Some(off)) = (story, f.src_off) {
+                        fr.objects.push((story.clone(), super::PageObject { x, y: fy, w: f.w, h: f.h, path: path.to_vec(), off, inline: false, rot: f.rot }, page_rel));
+                    }
                     let mut v = Vec::new();
                     emit_obj(ctx, f, x, fy, &mut v);
                     for it in v {
@@ -1892,6 +1904,7 @@ pub fn layout_blocks(
                 fr.lines.extend(tf.lines);
                 fr.breaks.extend(tf.breaks);
                 fr.floats.extend(tf.floats);
+                fr.objects.extend(tf.objects);
                 prev = None;
             }
             _ => {}
@@ -2351,15 +2364,23 @@ fn place_float(flow: &mut Flow, f: &Rc<DrawingObj>, para_top: f32, ind_left: f32
     }
     // Stacked by relativeHeight once the page is complete.
     flow.ctx.floats.borrow_mut().push((pi, a.z, a.behind, v));
-    match a.wrap.as_str() {
-        "wrapSquare" | "wrapTight" | "wrapThrough" => {
-            flow.exclusions.push(Exclusion { x0: x - a.dist[2], y0: y - a.dist[0], x1: x + f.w + a.dist[3], y1: y + f.h + a.dist[1], full: false });
-            true
+    let ex = match a.wrap.as_str() {
+        "wrapSquare" | "wrapTight" | "wrapThrough" => Exclusion { x0: x - a.dist[2], y0: y - a.dist[0], x1: x + f.w + a.dist[3], y1: y + f.h + a.dist[1], full: false },
+        "wrapTopAndBottom" => Exclusion { x0: x, y0: y - a.dist[0], x1: x + f.w, y1: y + f.h + a.dist[1], full: true },
+        _ => return false,
+    };
+    // Text of earlier paragraphs on this page in the way (a float anchored further down, placed
+    // relative to the page or margin): the page is laid out again with the area known.
+    let in_the_way = flow.page().lines.iter().any(|l| {
+        l.story == super::Story::Body && l.path != path && l.top < ex.y1 - 0.5 && l.bottom > ex.y0 + 0.5 && (ex.full || (l.left < ex.x1 && l.right > ex.x0))
+    });
+    if in_the_way {
+        let known = flow.pre_exclusions.entry(pi).or_default();
+        if !known.contains(&ex) {
+            known.push(ex.clone());
+            flow.retry = Some(flow.retry.map_or(pi, |r| r.min(pi)));
         }
-        "wrapTopAndBottom" => {
-            flow.exclusions.push(Exclusion { x0: x, y0: y - a.dist[0], x1: x + f.w, y1: y + f.h + a.dist[1], full: true });
-            true
-        }
-        _ => false,
     }
+    flow.exclusions.push(ex);
+    true
 }
