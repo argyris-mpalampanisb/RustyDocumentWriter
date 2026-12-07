@@ -126,7 +126,8 @@ impl App {
         for (name, exts) in filters {
             d = d.add_filter(name, exts);
         }
-        if let Some(dir) = self.doc.path.as_ref().and_then(|p| p.parent()) {
+        // A recovered document starts where its original was.
+        if let Some(dir) = self.doc.path.as_ref().or(self.recovered_from.as_ref()).and_then(|p| p.parent()).filter(|d| d.is_dir()) {
             d = d.set_directory(dir);
         }
         let p = d.save_file()?;

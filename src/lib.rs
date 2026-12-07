@@ -14,6 +14,7 @@
 //! * `shapes`        — built-in 3D shape library (rendered with Blender)
 //! * `texttheme`     — one-click text theme presets (formatting + effects)
 //! * `wordart`       — WordArt text boxes with Word 2010 text effects
+//! * `inspect`       — Inspect Document: find and remove hidden or personal information
 
 pub mod charts;
 pub mod citations;
@@ -24,6 +25,7 @@ pub mod edit;
 pub mod envelopes;
 pub mod fonts;
 pub mod inserts;
+pub mod inspect;
 pub mod layout;
 pub mod math;
 pub mod model;

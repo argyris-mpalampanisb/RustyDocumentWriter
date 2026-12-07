@@ -98,6 +98,9 @@ We open the test documents in a **reference word processor**, record where every
 - 📥 Opens .docx, .docm, .dotx and .dotm natively, and .doc, .odt, .rtf, .html and .txt by converting them with [LibreOffice](https://www.libreoffice.org) when it's installed
 - 📤 Exports to PDF exactly as laid out on screen, with real, searchable text in embedded (subsetted) fonts and pictures in their own format (no LibreOffice needed), and to .odt, .doc, .rtf, .html and .txt
 - 💾 Save as document, template or macro-enabled; saving copies every untouched part straight from the original file, still compressed
+- 🛟 AutoRecover: while a document has unsaved changes, a copy is kept on your computer (every minute by default, File ▸ Options ▸ Save). After a crash or power cut, the next start offers it back in a Document Recovery window. Nothing is ever uploaded
+- ⏱️ AutoSave (the switch in the title bar): saves the document to its own file a few seconds after you stop typing
+- 🕵️ Inspect Document (File ▸ Info ▸ Check for Issues): before sharing, find and remove comments and tracked changes, author/company and other properties, revision ids, template and data-source paths from your computer, custom XML data and document variables, hidden text, picture metadata (camera, **GPS location**, EXIF/XMP/IPTC, comments; stripped without re-encoding, the photo stays upright) and macros
 - 🖨️ Printing (File ▸ Print, Ctrl+P): printer, copies, all / current / custom pages, one- or two-sided, collation, pages per sheet, and a page-by-page preview (CUPS on Linux and macOS, the system's PDF handler on Windows)
 - ✉️ Mailings: envelopes (8 sizes, added to the document or printed) and labels (11 Avery products, a full page or a single label); mail merge for letters, e-mail, envelopes, labels and directories, from CSV/TSV, Excel (.xlsx) or a Word table, or a list typed in; Edit Recipient List (include, filter, sort), Address Block, Greeting Line, merge fields, Rules (Ask, Fill-in, If…Then…Else, Merge Record/Sequence #, Next Record (If), Set Bookmark, Skip Record If), Match Fields, Update Labels, Highlight Merge Fields, Preview Results with record navigation and Find Recipient, Check for Errors, and Finish & Merge to a new document, the printer, separate .docx/PDF files or .eml e-mail files. The data source is linked as Word links it
 
@@ -113,7 +116,7 @@ We open the test documents in a **reference word processor**, record where every
 - ✨ Text themes: 12 one-click presets, plus outline, shadow, emboss, engrave, small/all caps, double strike and 11 underline styles (wave, dot-dash…) with underline colour, all saved as standard DOCX properties
 - 🎨 App themes: 23 colour themes for the ribbon, menus and canvas: Word's Black and White, 14 converted from VS Code (Dark/Light Modern, Monokai, Solarized, Night Owl, Abyss…) and 7 from Zed (One, Ayu, Gruvbox). Pick one under File ▸ Theme or View ▸ App Theme; `tools/themes/generate.sh` converts more
 - 🇬🇷 Interface in English or Greek (Ελληνικά), following the system language or chosen under File ▸ Options; terms follow the Greek edition of Word
-- ⚙️ File ▸ Options: interface language, follow the system's light/dark mode with a theme for each, any accent colour, interface size (80–150%), a collapsible ribbon (Ctrl+F1 or double-click a tab), a status bar you can trim (right-click it), cursor blink and width, and the starting zoom
+- ⚙️ File ▸ Options: interface language, follow the system's light/dark mode with a theme for each, any accent colour, interface size (80–150%), a collapsible ribbon (Ctrl+F1 or double-click a tab), a status bar you can trim (right-click it), cursor blink and width, the starting zoom, and privacy: turn off the Recent list so no record of opened documents is kept
 - 🎨 Font, size, colour, highlight, case
 - 📐 Alignment, indents, spacing, borders, shading
 - 🏷️ Style gallery
@@ -227,6 +230,7 @@ src/
 ├── 📚 references.rs notes, bookmarks, links, fields, TOC, captions, index, authorities
 ├── 📖 citations.rs  sources, citations and bibliography (5 styles)
 ├── 🔍 review.rs     tracked changes, comments, compare, restrict editing
+├── 🕵️ inspect.rs    Inspect Document: find and remove hidden / personal information
 ├── 🔤 proofing.rs   Hunspell-compatible spelling, thesaurus, accessibility
 ├── 🔷 objects.rs    wrapping, position, order, rotation, grouping of drawings
 ├── ➕ inserts.rs    text boxes, SmartArt, charts, equations, icons, fields, sort…

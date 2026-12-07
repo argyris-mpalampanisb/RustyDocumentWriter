@@ -15,6 +15,8 @@ mod mailings_ui;
 mod print_ui;
 pub mod theme;
 mod files;
+mod inspect_ui;
+mod recovery;
 pub mod i18n;
 pub mod settings;
 
@@ -70,6 +72,10 @@ impl Tab {
 #[derive(Clone, Debug)]
 pub enum Cmd {
     New,
+    /// Title bar AutoSave switch.
+    ToggleAutoSave,
+    /// File ▸ Info ▸ Inspect Document.
+    InspectDocument,
     Open,
     OpenPath(PathBuf),
     Export,
@@ -370,6 +376,8 @@ pub enum Dialog {
     ConfirmClose { then: Box<Cmd> },
     WordCount,
     Find,
+    /// Documents recovered after a crash.
+    Recovered(Vec<recovery::Orphan>),
 }
 
 pub struct App {
@@ -483,6 +491,14 @@ pub struct App {
     pub tex_keep: std::collections::HashSet<usize>,
     pub print: print_ui::PrintState,
     pub mail: mailings_ui::MailState,
+    /// Counts document changes (AutoRecover writes a copy when it moves).
+    pub doc_gen: u64,
+    /// When the document last changed (AutoSave waits for a pause in typing).
+    pub last_change: Instant,
+    pub recovery: recovery::Recovery,
+    /// The file a recovered document came from (Save As starts in its folder).
+    pub recovered_from: Option<PathBuf>,
+    pub inspect: Option<inspect_ui::InspectState>,
 }
 
 fn recent_path() -> Option<PathBuf> {
@@ -490,7 +506,7 @@ fn recent_path() -> Option<PathBuf> {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>, untitled: bool) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>, untitled: bool, recovered: bool) -> App {
         let icon_font = theme::install(&cc.egui_ctx);
         let fonts = Arc::new(FontDb::load_system());
         let mut font_names: Vec<String> = fonts.family_names().iter().map(|f| fonts.display_family(f)).collect();
@@ -498,8 +514,10 @@ impl App {
         font_names.dedup();
         let doc = design_ui::new_document();
         let caret = edit::start_of_doc(&doc);
+        let settings = settings::Settings::load();
         let mut recent: Vec<PathBuf> = Vec::new();
-        for p in recent_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default().lines() {
+        let stored = if settings.remember_recent { recent_path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default() } else { String::new() };
+        for p in stored.lines() {
             // Canonical form so "docs/a.docx" and "/home/me/docs/a.docx" are one entry.
             if let Ok(p) = std::fs::canonicalize(p) {
                 if !recent.contains(&p) {
@@ -507,7 +525,6 @@ impl App {
                 }
             }
         }
-        let settings = settings::Settings::load();
         let mut app = App {
             fonts,
             doc,
@@ -600,9 +617,20 @@ impl App {
             tex_keep: std::collections::HashSet::new(),
             print: print_ui::PrintState::default(),
             mail: mailings_ui::MailState::default(),
+            doc_gen: 0,
+            last_change: Instant::now(),
+            recovery: recovery::Recovery::new(),
+            recovered_from: None,
+            inspect: None,
         };
         app.settings.apply(&cc.egui_ctx);
-        if let Some(p) = open {
+        if recovered && let Some(p) = &open {
+            // A recovered document handed over by another window (see `open_recovered`).
+            match app.recovery.orphan_at(p) {
+                Some(o) => app.open_recovered(&o),
+                None => app.dialog = Dialog::Message(tr("Couldn't open the document").into(), tr("The recovered document is no longer there.").into()),
+            }
+        } else if let Some(p) = open {
             app.open_path(&p);
             if untitled {
                 // A merged document or label sheet from another window: a new, unsaved document.
@@ -613,6 +641,12 @@ impl App {
                 if let Some(dir) = p.parent() {
                     let _ = std::fs::remove_dir(dir);
                 }
+            }
+        }
+        if !recovered && matches!(app.dialog, Dialog::None) {
+            let orphans = app.recovery.orphans();
+            if !orphans.is_empty() {
+                app.dialog = Dialog::Recovered(orphans);
             }
         }
         app
@@ -649,6 +683,8 @@ impl App {
     pub fn invalidate(&mut self) {
         self.layout_dirty = true;
         self.modified = true;
+        self.doc_gen += 1;
+        self.last_change = Instant::now();
     }
 
     /// Find the (page, line) showing a position.
@@ -1023,9 +1059,16 @@ impl App {
         self.pending_rpr = None;
         self.mail_after_load();
         self.outline.collapsed.clear();
+        self.doc_gen += 1;
+        self.recovered_from = None;
+        self.inspect = None;
     }
 
     fn push_recent(&mut self, p: &Path) {
+        // File ▸ Options ▸ Privacy: don't remember what was opened.
+        if !self.settings.remember_recent {
+            return;
+        }
         let p = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         self.recent.retain(|x| x != &p);
         self.recent.insert(0, p);
@@ -1040,6 +1083,11 @@ impl App {
 
     fn save_recent(&self) {
         if let Some(rp) = recent_path() {
+            // An empty list leaves no file behind.
+            if self.recent.is_empty() {
+                let _ = std::fs::remove_file(rp);
+                return;
+            }
             let _ = std::fs::create_dir_all(rp.parent().unwrap());
             let _ = std::fs::write(rp, self.recent.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n"));
         }
@@ -1114,6 +1162,8 @@ impl App {
             Cmd::Save => {
                 self.save(false);
             }
+            Cmd::ToggleAutoSave => self.toggle_autosave(),
+            Cmd::InspectDocument => self.inspect = Some(inspect_ui::InspectState::new()),
             Cmd::SaveAs => {
                 self.save(true);
             }
@@ -1648,6 +1698,11 @@ impl App {
         if self.settings != before {
             self.settings.save();
         }
+        if before.remember_recent && !self.settings.remember_recent {
+            // Forget what's already listed, too.
+            self.recent.clear();
+            self.save_recent();
+        }
         if self.settings.language != before.language {
             // Labels built from document state ("Aptos (Body)") are refreshed in the new language.
             i18n::set(i18n::resolve(&self.settings.language));
@@ -1798,6 +1853,7 @@ impl eframe::App for App {
         objects_ui::dialog(self, &ctx, &mut cmds);
         review_ui::dialog(self, &ctx, &mut cmds);
         mailings_ui::dialog(self, &ctx, &mut cmds);
+        inspect_ui::dialog(self, &ctx);
         if review_ui::reading(self) {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
@@ -1805,8 +1861,19 @@ impl eframe::App for App {
         for c in cmds {
             self.run(c, &ctx);
         }
+        self.autosave_tick(&ctx);
         if self.layout_dirty {
             ctx.request_repaint();
+        }
+    }
+
+    fn on_exit(&mut self) {
+        if self.modified {
+            // Closed without asking (logging out, shutting down): keep the latest changes.
+            let (pkg, ext, meta) = self.recovery_snapshot();
+            self.recovery.write_blocking(pkg, &ext, meta);
+        } else {
+            self.recovery.close();
         }
     }
 
@@ -1923,6 +1990,7 @@ impl App {
                     close = true;
                 }
             }
+            Dialog::Recovered(_) => recovery::dialog(self, ctx),
         }
         if close {
             self.dialog = Dialog::None;

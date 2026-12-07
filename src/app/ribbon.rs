@@ -206,11 +206,27 @@ pub fn window_chrome(app: &mut App, ui: &mut Ui, title: &str, cmds: &mut Vec<Cmd
     let mut x = logo.right() + 14.0;
     p.text(pos2(x, bar.center().y), Align2::LEFT_CENTER, tr("AutoSave"), theme::ui_font(13.0), pal().text);
     x += text_width(ui, tr("AutoSave"), 13.0) + 8.0;
-    // AutoSave toggle (off: requires cloud storage).
+    // AutoSave switch: saves the document to its own file a few seconds after each change.
     let tr = Rect::from_min_size(pos2(x, bar.center().y - 10.0), vec2(40.0, 20.0));
-    p.rect_stroke(tr, 10.0, Stroke::new(1.0, pal().text), StrokeKind::Inside);
-    p.circle_filled(pos2(tr.left() + 10.0, tr.center().y), 6.0, pal().text);
-    ui.interact(tr, Id::NULL.with("autosave"), Sense::hover()).on_hover_text(super::tr("AutoSave needs cloud storage — use Save (Ctrl+S)"));
+    let on = app.settings.autosave;
+    let tip = if !on {
+        super::tr("AutoSave is off. Turn it on to save your changes to the file automatically, a few seconds after you stop typing.").to_string()
+    } else if app.can_autosave() {
+        super::tf("AutoSave is on: changes are saved to “{}” automatically.", &[&app.doc.title()])
+    } else {
+        super::tr("AutoSave is on: save the document once (Ctrl+S) and it is saved automatically from then on.").to_string()
+    };
+    let resp = ui.interact(tr, Id::NULL.with("autosave"), Sense::click()).on_hover_text(tip);
+    if on {
+        p.rect_filled(tr, 10.0, pal().accent);
+        p.circle_filled(pos2(tr.right() - 10.0, tr.center().y), 6.0, Color32::WHITE);
+    } else {
+        p.rect_stroke(tr, 10.0, Stroke::new(1.0, if resp.hovered() { pal().accent } else { pal().text }), StrokeKind::Inside);
+        p.circle_filled(pos2(tr.left() + 10.0, tr.center().y), 6.0, pal().text);
+    }
+    if resp.clicked() {
+        cmds.push(Cmd::ToggleAutoSave);
+    }
     x = tr.right() + 10.0;
     let y = bar.center().y - 15.0;
     let icf = app.icon_font;

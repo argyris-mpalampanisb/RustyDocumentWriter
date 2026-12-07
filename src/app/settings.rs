@@ -43,6 +43,12 @@ pub struct Settings {
     pub check_spelling: bool,
     /// Also check simple grammar in the Editor pane.
     pub check_grammar: bool,
+    /// Keep a recovery copy of unsaved changes every this many minutes (0 = off).
+    pub autorecover_minutes: u32,
+    /// Save the document to its own file a few seconds after each change.
+    pub autosave: bool,
+    /// Keep a list of recently opened documents (recent.txt). Off: nothing is recorded.
+    pub remember_recent: bool,
 }
 
 /// The login name, as a default author name.
@@ -82,6 +88,9 @@ impl Default for Settings {
             user_initials: initials_of(&system_user()),
             check_spelling: true,
             check_grammar: true,
+            autorecover_minutes: 1,
+            autosave: false,
+            remember_recent: true,
         }
     }
 }
@@ -148,6 +157,9 @@ impl Settings {
             ("user_initials", self.user_initials.clone()),
             ("check_spelling", b(self.check_spelling).into()),
             ("check_grammar", b(self.check_grammar).into()),
+            ("autorecover_minutes", self.autorecover_minutes.to_string()),
+            ("autosave", b(self.autosave).into()),
+            ("remember_recent", b(self.remember_recent).into()),
         ];
         let mut s = String::from("# RustyDocumentWriter settings (File > Options)\n");
         for (k, v) in lines {
@@ -188,6 +200,9 @@ impl Settings {
                 "user_initials" => s.user_initials = v.into(),
                 "check_spelling" => s.check_spelling = flag,
                 "check_grammar" => s.check_grammar = flag,
+                "autorecover_minutes" => s.autorecover_minutes = v.parse::<u32>().map_or(1, |m| m.min(120)),
+                "autosave" => s.autosave = flag,
+                "remember_recent" => s.remember_recent = flag,
                 _ => {}
             }
         }
@@ -263,6 +278,9 @@ mod tests {
         s.ribbon_collapsed = true;
         s.status_language = false;
         s.language = "el".into();
+        s.autorecover_minutes = 5;
+        s.autosave = true;
+        s.remember_recent = false;
         assert_eq!(Settings::from_text(&s.to_text()), s);
         let odd = Settings::from_text("nonsense\nui_scale = 99\naccent = nothex\nfuture_key = 1\n");
         assert_eq!(odd.ui_scale, 2.0);

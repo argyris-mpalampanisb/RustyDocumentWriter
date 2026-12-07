@@ -154,6 +154,14 @@ pub fn show(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
                 ui.label(app.doc.styles.map.len().to_string());
                 ui.end_row();
             });
+            cui.add_space(20.0);
+            cui.label(egui::RichText::new(tr("Inspect Document")).size(17.0).color(pal().text));
+            cui.label(egui::RichText::new(tr("Before sharing this file, check it for comments, tracked changes, author names, hidden text, picture locations and other information you may not want others to see.")).color(pal().text_dim));
+            cui.add_space(6.0);
+            if cui.add(egui::Button::new(egui::RichText::new(format!("  {}  ", tr("Check for Issues…"))).size(14.0)).min_size(vec2(160.0, 32.0))).clicked() {
+                cmds.push(Cmd::InspectDocument);
+                app.backstage = false;
+            }
             if !app.doc.warnings.is_empty() {
                 cui.add_space(12.0);
                 for w in &app.doc.warnings {
@@ -182,6 +190,10 @@ fn recent_list(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         }
     }
     ui.add_space(6.0);
+    if !app.settings.remember_recent {
+        ui.label(egui::RichText::new(tr("Recently opened documents aren't remembered (File ▸ Options ▸ Privacy).")).color(pal().text_dim));
+        return;
+    }
     if app.recent.is_empty() {
         ui.label(egui::RichText::new(tr("Documents you open will show up here.")).color(pal().text_dim));
         return;
@@ -432,6 +444,28 @@ fn options_page(app: &mut App, ui: &mut Ui) {
             ui.add(egui::TextEdit::singleline(&mut s.user_initials).desired_width(80.0));
             ui.end_row();
         });
+
+        section(ui, "Save");
+        ui.horizontal(|ui| {
+            ui.label(tr("Save AutoRecover information every"));
+            let shown = |m: u32| if m == 0 { tr("Never").to_string() } else { tf("{} min", &[&m]) };
+            egui::ComboBox::from_id_salt("opt-autorecover").selected_text(shown(s.autorecover_minutes)).show_ui(ui, |ui| {
+                for m in [1u32, 2, 5, 10, 0] {
+                    ui.selectable_value(&mut s.autorecover_minutes, m, shown(m));
+                }
+            });
+        });
+        let where_ = super::recovery::dir().map(|d| d.display().to_string()).unwrap_or_default();
+        ui.label(egui::RichText::new(tf("While a document has unsaved changes, a copy is kept in {} (on this computer only). If RustyDocumentWriter closes unexpectedly, the next start offers it back.", &[&where_])).small().color(pal().text_dim));
+        if let Some(e) = &app.recovery.error {
+            ui.colored_label(Color32::from_rgb(0xF0, 0xA0, 0x40), tf("The last AutoRecover copy couldn't be written: {}", &[e]));
+        }
+        ui.add_space(6.0);
+        ui.checkbox(&mut s.autosave, tr("AutoSave: save changes to the document's file automatically (also the switch in the title bar)"));
+
+        section(ui, "Privacy");
+        ui.checkbox(&mut s.remember_recent, tr("Remember recently opened documents (the Recent list under File ▸ Home and Open)"));
+        ui.label(egui::RichText::new(tr("When this is off, RustyDocumentWriter keeps no list of the documents you open, and turning it off clears the list it already has.")).small().color(pal().text_dim));
 
         section(ui, "Proofing");
         ui.checkbox(&mut s.check_spelling, tr("Check spelling as you type"));

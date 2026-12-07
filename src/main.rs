@@ -5,9 +5,12 @@ mod app;
 fn main() -> eframe::Result<()> {
     // `--untitled file.docx`: open a file as a new unsaved document (Mailings opens merged
     // documents and label sheets this way) and delete it.
+    // `--recovered copy.docx`: open a copy that AutoRecover kept after a crash (the Document
+    // Recovery dialog uses it when the current window has unsaved changes).
     let args: Vec<String> = std::env::args().skip(1).collect();
     let untitled = args.first().is_some_and(|a| a == "--untitled");
-    let open = args.get(usize::from(untitled)).map(std::path::PathBuf::from);
+    let recovered = args.first().is_some_and(|a| a == "--recovered");
+    let open = args.get(usize::from(untitled || recovered)).map(std::path::PathBuf::from);
     let icon = {
         // A simple generated window icon (violet "page").
         let mut rgba = vec![0u8; 32 * 32 * 4];
@@ -35,5 +38,5 @@ fn main() -> eframe::Result<()> {
             .with_drag_and_drop(true),
         ..Default::default()
     };
-    eframe::run_native("RustyDocumentWriter", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, untitled)))))
+    eframe::run_native("RustyDocumentWriter", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, open, untitled, recovered)))))
 }
