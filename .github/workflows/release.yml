@@ -40,7 +40,7 @@ jobs:
           $name = "rusty-document-writer-windows-${{ matrix.arch }}"
           New-Item -ItemType Directory -Force "dist/$name" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/rusty-document-writer.exe", "target/${{ matrix.target }}/release/rusty-document-writer-render.exe", "target/${{ matrix.target }}/release/rusty-document-writer-convert.exe" "dist/$name/"
-          Copy-Item README.md, LICENSE, THIRD-PARTY-LICENSES.html, assets/fonts/LICENSE-LiberationFonts-OFL.txt "dist/$name/"
+          Copy-Item README.md, LICENSE, THIRD-PARTY-LICENSES.html, assets/fonts/LICENSE-LiberationFonts-OFL.txt, assets/dictionaries/README_el_GR.txt "dist/$name/"
           Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip" -Force
       - uses: actions/upload-artifact@v7
         with: { name: "rusty-document-writer-windows-${{ matrix.arch }}", path: "dist/*.zip" }
@@ -75,7 +75,7 @@ jobs:
             lipo -create $(for t in "$@"; do echo target/$t/release/rusty-document-writer-convert; done) -output "dist/rusty-document-writer-macos-$label/rusty-document-writer-convert"
             # Ad-hoc signature so Apple Silicon will launch it (not notarized).
             codesign --force --deep -s - "$app"
-            cp README.md LICENSE THIRD-PARTY-LICENSES.html assets/fonts/LICENSE-LiberationFonts-OFL.txt "dist/rusty-document-writer-macos-$label/"
+            cp README.md LICENSE THIRD-PARTY-LICENSES.html assets/fonts/LICENSE-LiberationFonts-OFL.txt assets/dictionaries/README_el_GR.txt "dist/rusty-document-writer-macos-$label/"
             (cd dist && zip -qry "rusty-document-writer-macos-$label.zip" "rusty-document-writer-macos-$label")
           }
           make_app x64 x86_64-apple-darwin
@@ -113,7 +113,7 @@ jobs:
           name=rusty-document-writer-linux-${{ matrix.arch }}
           mkdir -p dist/$name
           cp target/${{ matrix.target }}/release/rusty-document-writer target/${{ matrix.target }}/release/rusty-document-writer-render target/${{ matrix.target }}/release/rusty-document-writer-convert dist/$name/
-          cp README.md LICENSE THIRD-PARTY-LICENSES.html assets/fonts/LICENSE-LiberationFonts-OFL.txt packaging/linux/rusty-document-writer.desktop dist/$name/
+          cp README.md LICENSE THIRD-PARTY-LICENSES.html assets/fonts/LICENSE-LiberationFonts-OFL.txt assets/dictionaries/README_el_GR.txt packaging/linux/rusty-document-writer.desktop dist/$name/
           tar -C dist -czf dist/$name.tar.gz $name
       - uses: actions/upload-artifact@v7
         with: { name: "rusty-document-writer-linux-${{ matrix.arch }}", path: "dist/*.tar.gz" }

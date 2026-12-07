@@ -1205,6 +1205,7 @@ fn pane(app: &mut App, ui: &mut Ui, area: Rect, pane_id: usize, cmds: &mut Vec<C
                         let (s, e) = edit::word_at(par, pos.off);
                         let word: String = par.plain_text().chars().skip(s).take(e - s).collect();
                         let lang = app.caret_lang();
+                        let lang = app.speller.lang_for(&word, &lang);
                         if !word.trim().is_empty() && !app.speller.ok(&word, &lang) {
                             let sugg = app.speller.suggest(&word, &lang);
                             let (wa, wb) = (Pos { off: s, ..pos.clone() }, Pos { off: e, ..pos.clone() });

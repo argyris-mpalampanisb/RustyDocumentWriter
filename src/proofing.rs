@@ -108,9 +108,35 @@ pub fn available_languages() -> Vec<String> {
             }
         }
     }
+    v.extend(BUNDLED.iter().map(|(name, _)| name.to_string()));
     v.sort();
     v.dedup();
     v
+}
+
+/// Dictionaries built into the app, used when the system has none for the language:
+/// Greek (el_GR 0.9, elspell.gr; MPL-1.1 / GPL-2.0-or-later / LGPL-2.1-or-later, see
+/// assets/dictionaries/README_el_GR.txt), zipped .aff + .dic.
+const BUNDLED: &[(&str, &[u8])] = &[("el_GR", include_bytes!("../assets/dictionaries/el_GR.zip"))];
+
+/// The built-in dictionary for a language ("el", "el-GR", "el_CY"… all use el_GR).
+fn bundled_dictionary(lang: &str) -> Option<Dictionary> {
+    use std::io::Read;
+    let primary = locale(lang).split('_').next().unwrap_or_default().to_string();
+    let (name, zip) = BUNDLED.iter().find(|(n, _)| n.split('_').next() == Some(primary.as_str()))?;
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(*zip)).ok()?;
+    let mut read = |file: String| -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        z.by_name(&file).ok()?.read_to_end(&mut out).ok()?;
+        Some(out)
+    };
+    let aff = read(format!("{name}.aff"))?;
+    let dic = read(format!("{name}.dic"))?;
+    Dictionary::from_bytes(&aff, &dic)
+}
+
+fn is_greek(c: char) -> bool {
+    matches!(c as u32, 0x0370..=0x03FF | 0x1F00..=0x1FFF)
 }
 
 // ---------------------------------------------------------------------------
@@ -233,9 +259,13 @@ pub struct Dictionary {
 
 impl Dictionary {
     pub fn load(aff: &std::path::Path, dic: &std::path::Path) -> Option<Dictionary> {
-        let aff_bytes = std::fs::read(aff).ok()?;
-        let enc = String::from_utf8_lossy(&aff_bytes).lines().find_map(|l| l.strip_prefix("SET ").map(|e| e.trim().to_string())).unwrap_or_else(|| "UTF-8".into());
-        let aff_text = decode(&aff_bytes, &enc);
+        Self::from_bytes(&std::fs::read(aff).ok()?, &std::fs::read(dic).ok()?)
+    }
+
+    /// A dictionary from the bytes of its .aff and .dic files.
+    pub fn from_bytes(aff_bytes: &[u8], dic_bytes: &[u8]) -> Option<Dictionary> {
+        let enc = String::from_utf8_lossy(aff_bytes).lines().find_map(|l| l.strip_prefix("SET ").map(|e| e.trim().to_string())).unwrap_or_else(|| "UTF-8".into());
+        let aff_text = decode(aff_bytes, &enc);
         let mut mode = FlagMode::Char;
         let mut d = Dictionary {
             words: HashMap::new(),
@@ -296,8 +326,7 @@ impl Dictionary {
                 _ => {}
             }
         }
-        let dic_bytes = std::fs::read(dic).ok()?;
-        let dic_text = decode(&dic_bytes, &enc);
+        let dic_text = decode(dic_bytes, &enc);
         for (i, line) in dic_text.lines().enumerate() {
             if i == 0 && line.trim().chars().all(|c| c.is_ascii_digit()) {
                 continue;
@@ -566,7 +595,30 @@ impl Speller {
     /// The dictionary for a language tag (loaded once; `None` if none is installed).
     pub fn dictionary(&mut self, lang: &str) -> Option<std::sync::Arc<Dictionary>> {
         let key = locale(lang);
-        self.dicts.entry(key).or_insert_with(|| find_hunspell(lang).and_then(|(a, d)| Dictionary::load(&a, &d)).map(std::sync::Arc::new)).clone()
+        self.dicts
+            .entry(key)
+            .or_insert_with(|| find_hunspell(lang).and_then(|(a, d)| Dictionary::load(&a, &d)).or_else(|| bundled_dictionary(lang)).map(std::sync::Arc::new))
+            .clone()
+    }
+
+    /// The language to check `word` in: its tagged language, unless the word is written in
+    /// another alphabet (Greek typed into text tagged English, or English words in Greek
+    /// text), as Word and LibreOffice do.
+    pub fn lang_for(&mut self, word: &str, lang: &str) -> String {
+        let letters: Vec<char> = word.chars().filter(|c| c.is_alphabetic()).collect();
+        if letters.is_empty() {
+            return lang.to_string();
+        }
+        let greek = letters.iter().filter(|c| is_greek(**c)).count();
+        let tagged_greek = locale(lang).starts_with("el");
+        if greek * 2 > letters.len() && !tagged_greek {
+            return if self.has_language("el-GR") { "el-GR".into() } else { lang.to_string() };
+        }
+        if greek == 0 && tagged_greek && letters.iter().all(|c| (*c as u32) < 0x0250) {
+            // A Latin-alphabet word in Greek text: English if we can check it, else leave it alone.
+            return if self.has_language("en-US") { "en-US".into() } else { "und".into() };
+        }
+        lang.to_string()
     }
 
     pub fn has_language(&mut self, lang: &str) -> bool {
@@ -623,6 +675,7 @@ pub fn check_paragraph(sp: &mut Speller, doc: &Document, story: &Story, path: &[
     let tc: Vec<char> = text.chars().collect();
     for (k, (s, e, w)) in ws.iter().enumerate() {
         let (lang, no_proof) = word_lang(doc, story, path, *s, &default_lang);
+        let lang = sp.lang_for(w, &lang);
         // A word split by a note reference or picture isn't checked in pieces.
         let split = (*s > 0 && tc[s - 1] == '\u{FFFC}') || tc.get(*e) == Some(&'\u{FFFC}');
         if no_proof || split {
@@ -1007,6 +1060,39 @@ mod tests {
         assert_eq!(sp.suggest("tset", "en-US").first().map(String::as_str), Some("test"));
         if let Some(t) = Thesaurus::for_language("en-US") {
             assert!(t.lookup("happy").iter().any(|(_, s)| s.iter().any(|w| w == "glad")));
+        }
+    }
+
+    #[test]
+    fn bundled_greek_dictionary_works_without_the_system_one() {
+        let t = std::time::Instant::now();
+        let d = bundled_dictionary("el-GR").expect("bundled el_GR");
+        assert!(d.check("καλημέρα") && d.check("Ελλάδα") && d.check("γράφουμε"));
+        assert!(!d.check("καλημρα"));
+        assert!(d.suggest("καλημρα", 8).contains(&"καλημέρα".to_string()));
+        assert!(bundled_dictionary("el_CY").is_some() && bundled_dictionary("de-DE").is_none());
+        assert!(available_languages().contains(&"el_GR".to_string()));
+        eprintln!("bundled el_GR loaded and checked in {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn greek_is_checked_in_greek() {
+        let mut sp = Speller::default();
+        assert!(sp.has_language("el-GR"), "the Greek dictionary must always be available (bundled)");
+        assert!(sp.ok("καλημέρα", "el-GR"));
+        assert!(sp.ok("Καλημέρα", "el-GR"));
+        assert!(!sp.ok("καλημρα", "el-GR"));
+        assert!(sp.suggest("καλημρα", "el-GR").contains(&"καλημέρα".to_string()));
+        // Greek typed into a document whose text is tagged English is still checked as Greek.
+        let mut d = Document::new_blank();
+        let at = edit::start_of_doc(&d);
+        edit::insert_text(&mut d, &at, "Καλημέρα κόσμε, αυτό είναι ελληνικό κείμενο with some English words and a typo: καλημρα recieve.", None);
+        let issues = check_paragraph(&mut sp, &d, &Story::Body, &[0], false);
+        let words: Vec<(&str, &str)> = issues.iter().map(|i| (i.word.as_str(), i.lang.as_str())).collect();
+        if sp.has_language("en-US") {
+            assert_eq!(words, vec![("καλημρα", "el-GR"), ("recieve", "en-US")]);
+        } else {
+            assert_eq!(words, vec![("καλημρα", "el-GR")]);
         }
     }
 }
