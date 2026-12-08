@@ -429,6 +429,32 @@ impl Raster {
     }
 }
 
+/// Render every page on all cores (one [`Renderer`] per thread) and hand each raster to `each`
+/// (called from the worker threads, in no particular order). Stops at the first error.
+pub fn render_pages_parallel<E: Send>(pages: &[crate::layout::Page], scale: f32, each: impl Fn(usize, Raster) -> Result<(), E> + Sync) -> Result<(), E> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(pages.len()).max(1);
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let first_err = std::sync::Mutex::new(None);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                let mut r = Renderer::new();
+                while !failed.load(Ordering::Relaxed) {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(page) = pages.get(n) else { break };
+                    if let Err(e) = each(n, r.render(page, scale)) {
+                        failed.store(true, Ordering::Relaxed);
+                        first_err.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert(e);
+                    }
+                }
+            });
+        }
+    });
+    first_err.into_inner().unwrap_or_else(|p| p.into_inner()).map_or(Ok(()), Err)
+}
+
 impl Renderer {
     pub fn new() -> Self {
         Self::default()

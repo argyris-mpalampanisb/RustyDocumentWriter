@@ -1347,8 +1347,7 @@ pub fn emit_line(
             AK::Char(_) | AK::FootnoteRef(_) => {
                 let f = a.font.clone().unwrap();
                 let color = a.st.rp.color.unwrap_or(auto_color(a.st.rp.highlight.or(a.st.rp.shading).or(para_bg)));
-                let mut glyphs = Vec::new();
-                let mut chars = Vec::new();
+                // Find the run first, so its vectors are allocated once at their final size.
                 let mut kk = k;
                 while kk < atoms.len() {
                     let b = &atoms[kk];
@@ -1359,13 +1358,17 @@ pub fn emit_line(
                     if !same {
                         break;
                     }
-                    if let Some(ch) = b.glyph {
-                        if ch != '\u{00AD}' {
-                            glyphs.push((f.font.glyph(ch).0, ox + line.xs[kk]));
-                            chars.push(ch);
-                        }
-                    }
                     kk += 1;
+                }
+                let mut glyphs = Vec::with_capacity(kk - k);
+                let mut chars = Vec::with_capacity(kk - k);
+                for (j, b) in atoms.iter().enumerate().take(kk).skip(k) {
+                    if let Some(ch) = b.glyph
+                        && ch != '\u{00AD}'
+                    {
+                        glyphs.push((f.font.glyph(ch).0, ox + line.xs[j]));
+                        chars.push(ch);
+                    }
                 }
                 if !glyphs.is_empty() {
                     items.push(Item::Glyphs {
@@ -1548,7 +1551,7 @@ pub fn emit_line(
     }
 
     // Caret map.
-    let mut carets: Vec<(usize, f32)> = Vec::new();
+    let mut carets: Vec<(usize, f32)> = Vec::with_capacity(2 * atoms.len() + 1);
     let mut start = usize::MAX;
     let mut end = 0usize;
     // Largest offset in `carets`: in left-to-right text offsets only grow, so the
@@ -1596,6 +1599,7 @@ pub fn emit_line(
         }
     }
     let lh = line.height;
+    carets.shrink_to_fit();
     infos.push(LineInfo {
         story: story.clone(),
         path: path.to_vec(),

@@ -349,6 +349,12 @@ fn path_from_target(t: &str) -> PathBuf {
     PathBuf::from(String::from_utf8(out.chars().map(|c| c as u8).collect()).unwrap_or(out))
 }
 
+/// A UNC/network location (`\\host\share`, `//host/share`) or a URL rather than a local file.
+pub fn is_network_path(p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    s.starts_with("\\\\") || (cfg!(windows) && s.starts_with("//")) || (s.contains("://") && !s.starts_with("file:///"))
+}
+
 fn file_uri(p: &Path) -> String {
     let s = p.display().to_string().replace('\\', "/");
     let enc: String = s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.~:".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
@@ -1232,5 +1238,15 @@ mod tests {
         assert_eq!(doc.merge_settings(), MergeSettings::default());
         let part = doc.related_part(opc::REL_SETTINGS).unwrap();
         assert!(doc.package.rels(&part).iter().all(|r| r.rel_type != REL_MAIL_MERGE_SOURCE));
+    }
+
+    #[test]
+    fn network_sources_are_recognised() {
+        for p in [r"\\host\share\list.csv", "http://example.com/list.csv", "smb://host/list.csv"] {
+            assert!(is_network_path(&path_from_target(p)), "{p}");
+        }
+        for p in ["/home/u/list.csv", "file:///home/u/list.csv", "file:///C:/x/list.csv", "list.csv"] {
+            assert!(!is_network_path(&path_from_target(p)), "{p}");
+        }
     }
 }

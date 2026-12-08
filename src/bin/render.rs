@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use rusty_document_writer::document::Document;
 use rusty_document_writer::fonts::FontDb;
 use rusty_document_writer::layout::{layout_document, LayoutOptions};
-use rusty_document_writer::render::Renderer;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -91,15 +90,14 @@ fn main() {
         return;
     }
     std::fs::create_dir_all(&out_dir).ok();
-    let mut r = Renderer::new();
     let scale = dpi / 72.0;
-    for (n, p) in layout.pages.iter().enumerate() {
-        let img = r.render(p, scale);
+    let _ = rusty_document_writer::render::render_pages_parallel(&layout.pages, scale, |n, img| {
         let path = out_dir.join(format!("page-{:03}.png", n + 1));
         if let Err(e) = img.save_png(&path) {
             eprintln!("cannot write {}: {e}", path.display());
         }
-    }
+        Ok::<(), ()>(())
+    });
     eprintln!("rendered to {}", out_dir.display());
     if let Some(rt) = roundtrip {
         match doc.save_as(&rt) {

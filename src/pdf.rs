@@ -65,8 +65,13 @@ impl<W: Write> PdfWriter<W> {
 
     /// Add one page, `width` x `height` points, showing `img` stretched over it.
     pub fn add_page(&mut self, img: &Raster, width: f32, height: f32) -> std::io::Result<()> {
-        let (w, h) = (img.width, img.height);
-        let (idat, colors) = png_idat(img).map_err(std::io::Error::other)?;
+        let enc = EncodedPage::new(img).map_err(std::io::Error::other)?;
+        self.add_encoded(&enc, width, height)
+    }
+
+    /// Add a page whose picture was already compressed (possibly on another thread).
+    pub fn add_encoded(&mut self, enc: &EncodedPage, width: f32, height: f32) -> std::io::Result<()> {
+        let EncodedPage { w, h, colors, ref idat } = *enc;
         let space = if colors == 1 { "/DeviceGray" } else { "/DeviceRGB" };
         let image = self.next_id();
         self.stream(
@@ -101,6 +106,21 @@ impl<W: Write> PdfWriter<W> {
         self.raw(table.as_bytes())?;
         self.w.flush()?;
         Ok(self.w)
+    }
+}
+
+/// A page picture compressed for the PDF (the costly part of [`PdfWriter::add_page`]).
+pub struct EncodedPage {
+    w: u32,
+    h: u32,
+    colors: u8,
+    idat: Vec<u8>,
+}
+
+impl EncodedPage {
+    pub fn new(img: &Raster) -> Result<Self, String> {
+        let (idat, colors) = png_idat(img)?;
+        Ok(Self { w: img.width, h: img.height, colors, idat })
     }
 }
 
@@ -163,10 +183,20 @@ pub fn export_raster(layout: &crate::layout::Layout, title: &str, dpi: f32, path
     let result = (|| -> std::io::Result<()> {
         let f = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
         let mut pdf = PdfWriter::new(f, title)?;
-        let mut r = crate::render::Renderer::new();
-        for page in &layout.pages {
-            let img = r.render(page, dpi / 72.0);
-            pdf.add_page(&img, page.width, page.height)?;
+        // Rendered on all cores a batch at a time (pages go into the PDF in order; a batch bounds the memory).
+        let batch = 2 * std::thread::available_parallelism().map_or(1, |n| n.get());
+        for (b, pages) in layout.pages.chunks(batch).enumerate() {
+            let done: Vec<std::sync::Mutex<Option<EncodedPage>>> = pages.iter().map(|_| std::sync::Mutex::new(None)).collect();
+            crate::render::render_pages_parallel(pages, dpi / 72.0, |n, img| {
+                *done[n].lock().unwrap_or_else(|p| p.into_inner()) = Some(EncodedPage::new(&img)?);
+                Ok::<(), String>(())
+            })
+            .map_err(std::io::Error::other)?;
+            for (i, slot) in done.into_iter().enumerate() {
+                let page = &layout.pages[b * batch + i];
+                let enc = slot.into_inner().unwrap_or_else(|p| p.into_inner()).expect("every page rendered");
+                pdf.add_encoded(&enc, page.width, page.height)?;
+            }
         }
         pdf.finish()?;
         Ok(())

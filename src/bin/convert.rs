@@ -45,13 +45,8 @@ fn convert_one(input: &Path, output: &Path, dpi: f32, raster: bool) -> Result<()
         "txt" => std::fs::write(output, doc.plain_text()).map_err(|e| e.to_string()),
         "png" => {
             let layout = layout_document(&doc, fonts(), &LayoutOptions::default());
-            let mut r = rusty_document_writer::render::Renderer::new();
             let stem = output.with_extension("");
-            for (n, page) in layout.pages.iter().enumerate() {
-                let p = PathBuf::from(format!("{}-{:03}.png", stem.display(), n + 1));
-                r.render(page, dpi / 72.0).save_png(&p)?;
-            }
-            Ok(())
+            rusty_document_writer::render::render_pages_parallel(&layout.pages, dpi / 72.0, |n, img| img.save_png(&PathBuf::from(format!("{}-{:03}.png", stem.display(), n + 1))))
         }
         e if convert::EXPORTS.iter().any(|(x, _, _)| *x == e) => {
             // Save our (possibly edited/normalised) DOCX, then let LibreOffice convert it.

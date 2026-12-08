@@ -111,7 +111,9 @@ impl App {
         if self.mail.recipients.is_none() && !self.mail.looked {
             self.mail.looked = true;
             let ms = self.doc.merge_settings();
-            if let Some(src) = ms.source.filter(|p| p.exists())
+            // Only a local file is read by itself: a network path from the document (`\\host\share\x.csv`)
+            // would make Windows connect to that host (and send the user's credentials) just by looking.
+            if let Some(src) = ms.source.filter(|p| !mailmerge::is_network_path(p) && p.exists())
                 && let Ok(r) = Recipients::load(&src)
             {
                 self.mail.mapping = if ms.mapping.is_empty() { mailmerge::auto_map(&r.headers) } else { ms.mapping };

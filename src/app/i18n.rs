@@ -1537,20 +1537,28 @@ mod tests {
     use std::collections::HashSet;
 
     /// Run `f` with Greek active, then switch back (tests share the global).
-    fn in_greek<R>(f: impl FnOnce() -> R) -> R {
+    /// Run `f` with the UI language set to `lang`. The language is global, so tests that read it
+    /// (in either language) must hold the lock, or a test running in parallel can switch it under them.
+    fn in_lang<R>(lang: Lang, f: impl FnOnce() -> R) -> R {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        set(Lang::El);
+        set(lang);
         let r = f();
         set(Lang::En);
         r
     }
 
+    fn in_greek<R>(f: impl FnOnce() -> R) -> R {
+        in_lang(Lang::El, f)
+    }
+
     #[test]
     fn lookup_and_templates() {
-        assert_eq!(tr("Paste"), "Paste");
-        assert_eq!(tr("file\u{4}Home"), "Home");
-        assert_eq!(tf("Page {} of {}", &[&2, &7]), "Page 2 of 7");
+        in_lang(Lang::En, || {
+            assert_eq!(tr("Paste"), "Paste");
+            assert_eq!(tr("file\u{4}Home"), "Home");
+            assert_eq!(tf("Page {} of {}", &[&2, &7]), "Page 2 of 7");
+        });
         assert_eq!(fill("{1} before {0}, {}", &[&"a", &"b"]), "b before a, a");
         assert_eq!(fill("braces {x} stay", &[&1]), "braces {x} stay");
         in_greek(|| {
@@ -1607,7 +1615,7 @@ mod tests {
     fn library_messages_are_translated() {
         let io = std::io::Error::from_raw_os_error(2).to_string();
         let msg = format!("Cannot read /tmp/a.docx: {io}");
-        assert_eq!(tr_msg(&msg), msg, "English stays");
+        in_lang(Lang::En, || assert_eq!(tr_msg(&msg), msg, "English stays"));
         in_greek(|| {
             assert_eq!(tr_msg(&msg), "Δεν είναι δυνατή η ανάγνωση του /tmp/a.docx: Δεν υπάρχει τέτοιο αρχείο ή φάκελος (σφάλμα συστήματος 2)");
             assert_eq!(tr_msg("There's no page 9 (the document has 3)"), "Δεν υπάρχει σελίδα 9 (το έγγραφο έχει 3)");

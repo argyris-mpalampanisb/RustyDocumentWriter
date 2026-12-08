@@ -717,11 +717,19 @@ pub fn normalize_url(u: &str) -> String {
 
 /// Open a web address or file with the system's handler.
 pub fn open_url(url: &str) {
+    // A link to a network share (`\\host\x`, `file://host/x`) would make Windows connect to that host and
+    // offer the user's credentials: not opened (Word warns about these too).
+    let t = url.trim();
+    if t.starts_with("\\\\") || t.starts_with("//") || (t.to_ascii_lowercase().starts_with("file://") && !t.to_ascii_lowercase().starts_with("file:///")) {
+        return;
+    }
+    // Not `cmd /C start`: cmd.exe treats `&`, `|`, `^` in the URL as commands, so a crafted link
+    // in a received document could run a program. rundll32 hands the URL to the shell as is.
     #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", t]).spawn();
     #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(url).spawn();
+    let r = std::process::Command::new("open").arg(t).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    let r = std::process::Command::new("xdg-open").arg(t).spawn();
     let _ = r;
 }

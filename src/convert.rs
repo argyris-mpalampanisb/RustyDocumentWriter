@@ -123,6 +123,52 @@ fn file_url(p: &Path) -> String {
     if s.starts_with('/') { format!("file://{s}") } else { format!("file:///{s}") }
 }
 
+/// Hide the host's name-lookup sockets (systemd-resolved, Avahi/mDNS, nscd), then run the program
+/// (`sh -c SCRIPT sh PROGRAM ARGS…`). A process with no network can still ask these host services to
+/// look a name up, and they would send that query out.
+#[cfg(target_os = "linux")]
+const SANDBOX_SCRIPT: &str = r#"for d in /run/systemd/resolve /run/avahi-daemon /run/nscd /var/run/nscd; do if [ -d "$d" ]; then mount -t tmpfs -o size=4k,mode=755 none "$d" || exit 97; fi; done; exec "$@""#;
+
+/// True if `unshare` can give us an empty network namespace with resolver sockets hidden (tested once).
+#[cfg(target_os = "linux")]
+fn sandbox_available() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| {
+        std::process::Command::new("unshare")
+            .args(["--user", "--map-root-user", "--net", "--mount", "sh", "-c", SANDBOX_SCRIPT, "sh", "true"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// A command for LibreOffice that can't reach the network.
+///
+/// LibreOffice fetches pictures and style sheets a document links to (an `<img src="http://…">` in
+/// HTML, a linked picture in .doc/.odt/.rtf), which would tell the sender that the file was opened and
+/// from where. On Linux it runs in its own empty network namespace with the host's name-lookup sockets
+/// hidden, so neither the fetch nor the DNS lookup can happen. Elsewhere (or if user namespaces are
+/// turned off) it runs as is.
+fn offline_command(soffice: &Path) -> std::process::Command {
+    #[cfg(target_os = "linux")]
+    if sandbox_available() {
+        let mut c = std::process::Command::new("unshare");
+        c.args(["--user", "--map-root-user", "--net", "--mount", "sh", "-c", SANDBOX_SCRIPT, "sh"]).arg(soffice);
+        return c;
+    }
+    std::process::Command::new(soffice)
+}
+
+/// True if LibreOffice conversions run with no network access (see [`offline_command`]).
+pub fn libreoffice_is_offline() -> bool {
+    #[cfg(target_os = "linux")]
+    return sandbox_available();
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 /// Run `soffice --headless --convert-to <filter> <input>` and return the produced file.
 ///
 /// A private user profile keeps this working while the user has LibreOffice open
@@ -133,7 +179,8 @@ fn run_libreoffice(input: &Path, filter: &str, out_ext: &str) -> Result<Vec<u8>,
     let input = std::fs::canonicalize(input).map_err(|e| format!("Cannot read {}: {e}", input.display()))?;
     let out_dir = scratch_dir("convert")?;
     let profile = std::env::temp_dir().join("rdw-libreoffice-profile");
-    let mut child = std::process::Command::new(&soffice)
+    let mut cmd = offline_command(&soffice);
+    let mut child = cmd
         .arg(format!("-env:UserInstallation={}", file_url(&profile)))
         .args(["--headless", "--norestore", "--nolockcheck", "--convert-to", filter, "--outdir"])
         .arg(&out_dir)
