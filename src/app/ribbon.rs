@@ -1601,6 +1601,13 @@ fn design(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             cmds.push(Cmd::PageBordersDialog);
         }
     });
+    group(ui, "Chapters", |ui| {
+        let r = big(ui, Icon::Themes, "Chapter\nTheme", true, true);
+        super::chapters_ui::theme_menu(app, &r, cmds);
+        if big(ui, Icon::CoverPage, "Insert\nChapter", false, true).clicked() {
+            cmds.push(Cmd::InsertChapterDialog);
+        }
+    });
 }
 
 fn inch_spinner(ui: &mut Ui, label: &str, icon: Icon, value_pt: f32, on_change: impl FnOnce(f32)) {

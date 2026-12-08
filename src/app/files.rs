@@ -88,9 +88,11 @@ impl App {
         }
         match Document::open(p) {
             Ok(d) => {
+                self.remember_place();
                 self.doc = d;
                 self.after_load();
                 self.push_recent(p);
+                self.offer_place(p);
             }
             Err(e) => {
                 // A recent entry whose file has gone away is just noise: drop it.
@@ -189,9 +191,11 @@ impl App {
                 match done {
                     Done::Opened(p, Ok(opened)) => {
                         let (doc, format) = *opened;
+                        self.remember_place();
                         self.doc = doc;
                         self.after_load();
                         self.push_recent(&p);
+                        self.offer_place(&p);
                         if format != Format::Docx {
                             self.dialog = Dialog::Message(
                                 tf("Converted a {}", &[&tr(format.describe())]),

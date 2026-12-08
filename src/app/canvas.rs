@@ -675,6 +675,10 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     let doc_focus = !app.text_focus && matches!(app.dialog, super::Dialog::None) && !app.backstage && ctx.input(|i| i.viewport().focused != Some(false));
     let page_h = app.layout.as_ref().and_then(|l| l.pages.first()).map(|p| p.height * 0.8).unwrap_or(600.0);
     let any_popup = egui::Popup::is_any_open(&ctx);
+    // Esc dismisses the "Welcome back!" banner (looked at before the document's keys take it).
+    if app.welcome.is_some() && doc_focus && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.welcome = None;
+    }
     if doc_focus && !any_popup {
         if app.view == super::views::ViewMode::Read {
             super::views::read_keys(app, ui, cmds);
@@ -713,6 +717,7 @@ pub fn document_area(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         }
         _ => pane(app, ui, area, 0, cmds, doc_focus),
     }
+    super::places::banner(app, ui, area);
     // Any focused text field (font box, find box) owns the keyboard.
     app.text_focus = ctx.memory(|m| m.focused().is_some());
 }

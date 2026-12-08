@@ -227,6 +227,9 @@ fn substitutes(family: &str) -> &'static [&'static str] {
         "symbol" => &["Symbol", "Segoe UI Symbol", "OpenSymbol"],
         "wingdings" => &["Wingdings", "Segoe UI Symbol", "OpenSymbol"],
         "georgia" => &["Gelasio", "Times New Roman", "Liberation Serif"],
+        // Chapter theme faces (src/chapters.rs): URW's metric clones ship with Ghostscript.
+        "bookman old style" | "bookman" => &["Bookman Old Style", "URW Bookman", "TeX Gyre Bonum", "Liberation Serif", "DejaVu Serif"],
+        "century schoolbook" | "new century schoolbook" => &["Century Schoolbook", "C059", "TeX Gyre Schola", "Liberation Serif", "DejaVu Serif"],
         "verdana" | "tahoma" => &["DejaVu Sans", "Segoe UI", "Arial"],
         // Theme fonts offered by Design ▸ Fonts: keep serif faces serif.
         "garamond" => &["EB Garamond", "Cormorant Garamond", "C059", "Liberation Serif", "DejaVu Serif"],

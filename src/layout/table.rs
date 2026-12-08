@@ -474,7 +474,7 @@ pub fn place_table(flow: &mut Flow, t: &Table, path: Vec<usize>) {
     let info = tbl_info(ctx, t);
     let col_w = flow.col_w();
     let grid = compute_grid(t, &info, col_w, ctx.doc.settings.compat_mode, first_left_margin(ctx, t, &info));
-    let pn = PageNums { page: flow.page_number, total: 0, fmt: flow.sect.pg_num_fmt.clone() };
+    let pn = PageNums { page: flow.page_number, total: 0, fmt: flow.sect.pg_num_fmt.clone(), refs: Default::default() };
     let mut counters = std::mem::take(&mut flow.counters);
     let mut rows = layout_rows(ctx, t, &info, &grid, &Story::Body, &path, &mut counters, Some(&pn));
     flow.counters = counters;

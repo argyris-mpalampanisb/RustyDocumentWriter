@@ -32,6 +32,7 @@ pub mod model;
 pub mod objects;
 pub mod opc;
 pub mod pagenum;
+pub mod chapters;
 pub mod pdf;
 pub mod print;
 pub mod mailmerge;

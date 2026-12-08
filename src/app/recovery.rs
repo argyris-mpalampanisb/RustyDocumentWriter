@@ -365,6 +365,7 @@ impl App {
                 let suffix = tr("(Recovered)");
                 d.path = None;
                 d.name_hint = Some(if o.title.ends_with(suffix) { o.title.clone() } else { format!("{} {suffix}", o.title) });
+                self.remember_place();
                 self.doc = d;
                 self.after_load();
                 self.modified = true;

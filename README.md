@@ -94,11 +94,13 @@ We open the test documents in a **reference word processor**, record where every
 - 🔒 Restrict editing (read only, comments, tracked changes) with a SHA-512 password, as Word does
 - 🀄 East Asian document grids
 - 🖼️ Page design: page borders (9 line styles, shadow, from the page edge or the text, first page only…), text and picture watermarks (diagonal or horizontal, semitransparent, washout) that render rotated on screen and in PDF, cover pages (6 designs), drop caps (dropped or in the margin), line numbers and automatic hyphenation (Knuth–Liang patterns for 80 languages, picked from each run's language)
+- 📖 Chapter themes (Design ▸ Chapters): four original book-style packs (Explorer's Journal, Clockwork, Seafarer, Keys & Doors), each with its own emblem, flourishes, page-number band, fonts and ink. Insert Chapter adds a chapter opener (section break, emblem, automatically numbered "Chapter N", title, sunk start, drop cap); running heads show the current chapter's title on odd pages (a real `STYLEREF` field, updated by Word and LibreOffice too) and the emblem on even pages; decorated page numbers, book typography and tinted paper
 - 🎨 Document themes: 12 themes, 14 colour schemes, 14 font pairs, 7 effect styles and 7 paragraph-spacing presets, with Set as Default for new documents
 - 📥 Opens .docx, .docm, .dotx and .dotm natively, and .doc, .odt, .rtf, .html and .txt by converting them with [LibreOffice](https://www.libreoffice.org) when it's installed
 - 📤 Exports to PDF exactly as laid out on screen, with real, searchable text in embedded (subsetted) fonts and pictures in their own format (no LibreOffice needed), and to .odt, .doc, .rtf, .html and .txt
 - 💾 Save as document, template or macro-enabled; saving copies every untouched part straight from the original file, still compressed
 - 🛟 AutoRecover: while a document has unsaved changes, a copy is kept on your computer (every minute by default, File ▸ Options ▸ Save). After a crash or power cut, the next start offers it back in a Document Recovery window. Nothing is ever uploaded
+- 👋 Welcome back: reopen a document and a banner offers to continue where you left off (page, caret and zoom). The place is kept on your computer, never in the document, and follows the recent-documents privacy option
 - ⏱️ AutoSave (the switch in the title bar): saves the document to its own file a few seconds after you stop typing
 - 🕵️ Inspect Document (File ▸ Info ▸ Check for Issues): before sharing, find and remove comments and tracked changes, author/company and other properties, revision ids, template and data-source paths from your computer, custom XML data and document variables, hidden text, picture metadata (camera, **GPS location**, EXIF/XMP/IPTC, comments; stripped without re-encoding, the photo stays upright) and macros
 - 🖨️ Printing (File ▸ Print, Ctrl+P): printer, copies, all / current / custom pages, one- or two-sided, collation, pages per sheet, and a page-by-page preview (CUPS on Linux and macOS, the system's PDF handler on Windows)
@@ -227,6 +229,7 @@ src/
 ├── 🎨 props.rs      the DOCX formatting cascade, themes, numbering
 ├── 📄 document.rs   load · save · new (modern Normal template)
 ├── 🖼️ design.rs     page borders, watermarks, cover pages, drop caps, themes
+├── 📖 chapters.rs   chapter theme packs, chapter openers, running heads
 ├── 📚 references.rs notes, bookmarks, links, fields, TOC, captions, index, authorities
 ├── 📖 citations.rs  sources, citations and bibliography (5 styles)
 ├── 🔍 review.rs     tracked changes, comments, compare, restrict editing
@@ -254,7 +257,7 @@ src/
 - [ ] 🌍 Complex scripts (Arabic, Hebrew, Indic) via shaping + BiDi
 - [ ] 📋 Rich clipboard (paste with formatting)
 - [x] 🖨️ Printing
-- [ ] ⚡ Incremental layout for huge documents
+- [x] ⚡ Incremental layout for huge documents
 - [ ] 🧮 Table editing (rows, columns, resizing)
 - [ ] 🌀 WordArt text warps (arch, wave, circle) and 3D rotation
 - [x] 🇬🇷 Localization, starting with Greek
@@ -262,6 +265,8 @@ src/
 - [x] 📚 References & Review: notes, captions, citations, index, comments, track changes, spelling, compare, protect
 - [x] 🔷 Objects & Arrange: text boxes, positioning, grouping, rotation, icons, charts, SmartArt, equations
 - [x] ✉️ Mailings & View: envelopes, labels, mail merge, read mode, web layout, outline, draft, split view, new window
+- [x] 📖 Chapter themes: theme packs, chapter openers, running heads, decorated page numbers
+- [ ] 📜 More chapter styling: full-page "found document" openers, paper textures, themed contents page, taped-in pictures
 
 ---
 
@@ -271,7 +276,7 @@ Issues and pull requests are welcome! 🎉 The best contribution of all is a **d
 
 ## 📜 License
 
-**MIT**: see [LICENSE](LICENSE). The bundled Liberation Sans fonts (`assets/fonts/`) are under the SIL Open Font License 1.1. The built-in Greek spelling dictionary (`assets/dictionaries/`, from [elspell.gr](http://elspell.math.upatras.gr)) is used unmodified under the Mozilla Public License 1.1 (it is also available under the GPL 2.0 or the LGPL 2.1); its notice is `README_el_GR.txt`.
+**MIT**: see [LICENSE](LICENSE). The bundled Liberation Sans fonts (`assets/fonts/`) are under the SIL Open Font License 1.1. The built-in Greek spelling dictionary (`assets/dictionaries/`, from [elspell.gr](http://elspell.math.upatras.gr)) is used unmodified under the Mozilla Public License 1.1 (it is also available under the GPL 2.0 or the LGPL 2.1); its notice is `README_el_GR.txt`. The chapter theme art (`assets/chapters/`: emblems, flourishes, page-number bands) is original work drawn for this project by `tools/chapters/make_art.py` and is under the same MIT License.
 
 📦 Every release archive also includes **`THIRD-PARTY-LICENSES.html`**, which lists the copyright notices and licenses of all the open-source crates RustyDocumentWriter is built with. It is generated by [cargo-about](https://github.com/EmbarkStudios/cargo-about) (`about.toml`):
 

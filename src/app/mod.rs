@@ -17,6 +17,8 @@ pub mod theme;
 mod files;
 mod inspect_ui;
 mod recovery;
+mod places;
+mod chapters_ui;
 pub mod i18n;
 pub mod settings;
 
@@ -230,6 +232,10 @@ pub enum Cmd {
     /// Drop cap kind (`drop`, `margin` or none), lines, distance from text (pt).
     DropCap(Option<&'static str>, u32, f32),
     DropCapOptions,
+    /// Design ▸ Chapters: apply a theme pack (id), open Insert Chapter, insert one.
+    ApplyChapterTheme(&'static str),
+    InsertChapterDialog,
+    InsertChapter(&'static str, rusty_document_writer::chapters::ChapterOptions),
     // References
     InsertToc(Option<rusty_document_writer::references::TocOptions>),
     ApplyToc(rusty_document_writer::references::TocOptions),
@@ -500,6 +506,12 @@ pub struct App {
     /// The file a recovered document came from (Save As starts in its folder).
     pub recovered_from: Option<PathBuf>,
     pub inspect: Option<inspect_ui::InspectState>,
+    /// The "Welcome back!" banner offering the place this document was left at (see `places`).
+    pub welcome: Option<places::Welcome>,
+    /// Design ▸ Chapter Theme options, the gallery's emblem thumbnails and the Insert Chapter dialog.
+    pub chapter_opts: rusty_document_writer::chapters::ThemeOptions,
+    pub chapter_tiles: Option<Vec<egui::TextureHandle>>,
+    pub chapter_dlg: Option<chapters_ui::ChapterDlg>,
 }
 
 fn recent_path() -> Option<PathBuf> {
@@ -623,6 +635,10 @@ impl App {
             recovery: recovery::Recovery::new(),
             recovered_from: None,
             inspect: None,
+            welcome: None,
+            chapter_opts: Default::default(),
+            chapter_tiles: None,
+            chapter_dlg: None,
         };
         app.settings.apply(&cc.egui_ctx);
         if recovered && let Some(p) = &open {
@@ -637,6 +653,7 @@ impl App {
                 // A merged document or label sheet from another window: a new, unsaved document.
                 app.doc.path = None;
                 app.modified = true;
+                app.welcome = None;
                 app.remove_recent(&std::fs::canonicalize(&p).unwrap_or(p.clone()));
                 let _ = std::fs::remove_file(&p);
                 if let Some(dir) = p.parent() {
@@ -1071,6 +1088,7 @@ impl App {
         self.doc_gen += 1;
         self.recovered_from = None;
         self.inspect = None;
+        self.welcome = None;
     }
 
     fn push_recent(&mut self, p: &Path) {
@@ -1109,6 +1127,8 @@ impl App {
             Ok(()) => {
                 self.modified = false;
                 self.push_recent(&path);
+                // A crash later still knows where this file was left.
+                self.remember_place();
                 if dropped_macros {
                     self.dialog = Dialog::Message(
                         tr("Macros were removed").into(),
@@ -1138,6 +1158,7 @@ impl App {
                     self.dialog = Dialog::ConfirmClose { then: Box::new(Cmd::New) };
                     return;
                 }
+                self.remember_place();
                 self.doc = design_ui::new_document();
                 self.after_load();
             }
@@ -1163,8 +1184,12 @@ impl App {
                 }
                 self.open_path(&p);
             }
-            Cmd::RemoveRecent(p) => self.remove_recent(&p),
+            Cmd::RemoveRecent(p) => {
+                places::forget(&p);
+                self.remove_recent(&p);
+            }
             Cmd::ClearRecent => {
+                places::forget_all();
                 self.recent.clear();
                 self.save_recent();
             }
@@ -1182,6 +1207,7 @@ impl App {
                     self.dialog = Dialog::ConfirmClose { then: Box::new(Cmd::CloseDoc) };
                     return;
                 }
+                self.remember_place();
                 self.doc = design_ui::new_document();
                 self.after_load();
             }
@@ -1530,6 +1556,10 @@ impl App {
                 match c {
                     Some(h) => {
                         self.doc.shell.set_child(Element::new("w:background").with_attr("w:color", h.as_str()), &["w:background", "w:body"]);
+                        // Word shows a page colour only with this setting.
+                        let mut st = self.doc.aux_root(rusty_document_writer::opc::REL_SETTINGS);
+                        st.set_child(Element::new("w:displayBackgroundShape"), rusty_document_writer::props::SETTINGS_ORDER);
+                        self.doc.set_aux_root(rusty_document_writer::opc::REL_SETTINGS, &st);
                     }
                     None => self.doc.shell.remove_child("w:background"),
                 }
@@ -1634,6 +1664,9 @@ impl App {
                 }
             }
             Cmd::DropCapOptions => self.open_drop_cap(),
+            Cmd::ApplyChapterTheme(id) => self.apply_chapter_theme(id),
+            Cmd::InsertChapterDialog => self.open_insert_chapter(),
+            Cmd::InsertChapter(id, opts) => self.insert_chapter(id, &opts),
             Cmd::WordCount => self.dialog = Dialog::WordCount,
             Cmd::About => {
                 self.dialog = Dialog::Message(
@@ -1710,6 +1743,8 @@ impl App {
         if before.remember_recent && !self.settings.remember_recent {
             // Forget what's already listed, too.
             self.recent.clear();
+            self.welcome = None;
+            places::forget_all();
             self.save_recent();
         }
         if self.settings.language != before.language {
@@ -1858,6 +1893,7 @@ impl eframe::App for App {
         self.dialogs(&ctx, &mut cmds);
         wordart_ui::dialog(self, &ctx, &mut cmds);
         design_ui::dialog(self, &ctx, &mut cmds);
+        chapters_ui::dialog(self, &ctx, &mut cmds);
         refs_ui::dialog(self, &ctx, &mut cmds);
         objects_ui::dialog(self, &ctx, &mut cmds);
         review_ui::dialog(self, &ctx, &mut cmds);
@@ -1877,6 +1913,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.remember_place();
         if self.modified {
             // Closed without asking (logging out, shutting down): keep the latest changes.
             let (pkg, ext, meta) = self.recovery_snapshot();

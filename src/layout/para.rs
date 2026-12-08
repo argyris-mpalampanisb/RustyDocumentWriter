@@ -21,6 +21,9 @@ pub struct PageNums {
     pub page: i32,
     pub total: i32,
     pub fmt: String,
+    /// STYLEREF results for this page: lower-case style name or id → (first, last) text of a
+    /// paragraph in that style on the page (or the last one before it).
+    pub refs: std::rc::Rc<std::collections::HashMap<String, (String, String)>>,
 }
 
 #[derive(Clone)]
@@ -150,13 +153,30 @@ fn slot(c: char, rp: &RunProps) -> usize {
     1
 }
 
+/// The capital shown for `c` under All Caps / Small Caps. Greek capitals drop the tonos (as Word
+/// and Greek typesetting do) but keep the dialytika: "ΡΕΎΜΑ" → "ΡΕΥΜΑ", "ΐ" → "Ϊ".
+fn caps_char(c: char) -> char {
+    match c {
+        'ά' | 'Ά' => 'Α',
+        'έ' | 'Έ' => 'Ε',
+        'ή' | 'Ή' => 'Η',
+        'ί' | 'Ί' => 'Ι',
+        'ό' | 'Ό' => 'Ο',
+        'ύ' | 'Ύ' => 'Υ',
+        'ώ' | 'Ώ' => 'Ω',
+        'ΐ' | 'ϊ' => 'Ϊ',
+        'ΰ' | 'ϋ' => 'Ϋ',
+        _ => c.to_uppercase().next().unwrap_or(c),
+    }
+}
+
 fn make_char_atom(ctx: &Ctx, c: char, st: &Rc<RStyle>, off: Option<usize>) -> Atom {
     let rp = &st.rp;
     let s = slot(c, rp);
     let mut size = if s == 3 { st.size_cs } else { st.size };
     let mut ch = c;
     if rp.caps || rp.small_caps {
-        let up = c.to_uppercase().next().unwrap_or(c);
+        let up = caps_char(c);
         if rp.small_caps && !rp.caps && up != c {
             size *= 0.8;
         }
@@ -269,6 +289,10 @@ pub fn build_atoms(
         match kw.as_str() {
             "PAGE" => Some(crate::props::format_number(pn.page, &pn.fmt)),
             "NUMPAGES" | "SECTIONPAGES" if pn.total > 0 => Some(pn.total.to_string()),
+            "STYLEREF" => {
+                let (first, last) = pn.refs.get(&crate::references::field_arg(instr).to_lowercase())?;
+                Some(if instr.contains("\\l") { last.clone() } else { first.clone() })
+            }
             _ => None,
         }
     }
@@ -2089,7 +2113,7 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
     // Measure with floats/exclusions on the current page.
     let col_x = flow.col_x();
     let col_w = flow.col_w();
-    let pn = PageNums { page: flow.page_number, total: 0, fmt: flow.sect.pg_num_fmt.clone() };
+    let pn = PageNums { page: flow.page_number, total: 0, fmt: flow.sect.pg_num_fmt.clone(), refs: Default::default() };
     if let Some(dc) = drop.as_ref().filter(|d| !d.margin) {
         // Text wraps around the cap for its first `lines` lines.
         let mut c = flow.counters.clone();

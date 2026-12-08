@@ -597,6 +597,89 @@ impl<'a> Ctx<'a> {
 }
 
 // ---------------------------------------------------------------------------
+// STYLEREF in headers and footers
+
+/// The STYLEREF fields of the headers and footers: the styles they ask for and, per style, the text
+/// of the last paragraph seen so far (a page without one shows the last one before it, as in Word).
+struct StyleRefs {
+    /// (lower-case key as written in the field, style ids it matches)
+    wanted: Vec<(String, Vec<String>)>,
+    carry: HashMap<String, String>,
+}
+
+impl StyleRefs {
+    fn new(doc: &Document) -> StyleRefs {
+        let mut keys: Vec<String> = Vec::new();
+        for hf in doc.header_footers.values() {
+            for b in &hf.blocks {
+                let x = crate::model::block_to_xml(b);
+                let mut instr = Vec::new();
+                x.find_all_local("instrText", &mut instr);
+                let mut simple = Vec::new();
+                x.find_all_local("fldSimple", &mut simple);
+                let texts = instr.iter().map(|e| e.text()).chain(simple.iter().filter_map(|e| e.attr("w:instr").map(str::to_string)));
+                for t in texts {
+                    if t.split_whitespace().next().is_some_and(|k| k.eq_ignore_ascii_case("STYLEREF")) {
+                        let k = crate::references::field_arg(&t).to_lowercase();
+                        if !k.is_empty() && !keys.contains(&k) {
+                            keys.push(k);
+                        }
+                    }
+                }
+            }
+        }
+        let wanted = keys
+            .into_iter()
+            .map(|k| {
+                // STYLEREF 1 = Heading 1.
+                let key = if k.chars().all(|c| c.is_ascii_digit()) { format!("heading {k}") } else { k.clone() };
+                let ids = doc.styles.map.values().filter(|s| s.id.to_lowercase() == key || s.name.to_lowercase() == key).map(|s| s.id.clone()).collect();
+                (k, ids)
+            })
+            .collect();
+        StyleRefs { wanted, carry: HashMap::new() }
+    }
+
+    /// The results for one page (body lines only; called before the header lines are added).
+    fn page(&mut self, doc: &Document, page: &Page) -> HashMap<String, (String, String)> {
+        let mut out = HashMap::new();
+        if self.wanted.is_empty() {
+            return out;
+        }
+        let mut found: Vec<(Option<String>, Option<String>)> = vec![(None, None); self.wanted.len()];
+        let mut prev: Option<&Vec<usize>> = None;
+        for li in page.lines.iter().filter(|l| l.story == Story::Body) {
+            if prev == Some(&li.path) {
+                continue;
+            }
+            prev = Some(&li.path);
+            let Some(p) = crate::edit::para(doc, &crate::edit::Pos::body(li.path.clone(), 0)) else { continue };
+            let Some(sid) = p.style_id() else { continue };
+            for (k, (_, ids)) in self.wanted.iter().enumerate() {
+                if ids.iter().any(|i| i == sid) {
+                    let t = p.plain_text().replace('\u{FFFC}', "").trim().to_string();
+                    if found[k].0.is_none() {
+                        found[k].0 = Some(t.clone());
+                    }
+                    found[k].1 = Some(t);
+                }
+            }
+        }
+        for (k, (key, _)) in self.wanted.iter().enumerate() {
+            let carry = self.carry.get(key).cloned();
+            let (first, last) = std::mem::take(&mut found[k]);
+            if let Some(l) = &last {
+                self.carry.insert(key.clone(), l.clone());
+            }
+            if let (Some(f), Some(l)) = (first.or(carry.clone()), last.or(carry)) {
+                out.insert(key.clone(), (f, l));
+            }
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Pagination
 
 #[derive(Clone, PartialEq)]
@@ -658,12 +741,12 @@ impl<'c, 'a> Flow<'c, 'a> {
         self.body_bottom - self.footnote_height - self.y
     }
 
-    fn header_frag(&self, rid: &Option<String>, page_no: i32, total: i32) -> Option<Frag> {
+    fn header_frag(&self, rid: &Option<String>, page_no: i32, total: i32, refs: &std::rc::Rc<HashMap<String, (String, String)>>) -> Option<Frag> {
         let rid = rid.as_ref()?;
         let hf = self.ctx.doc.header_footers.get(rid)?;
         let w = self.sect.page_w - self.sect.margin_left - self.sect.margin_right - self.sect.gutter;
         let mut counters = crate::props::ListCounters::default();
-        let pc = para::PageNums { page: page_no, total, fmt: self.sect.pg_num_fmt.clone() };
+        let pc = para::PageNums { page: page_no, total, fmt: self.sect.pg_num_fmt.clone(), refs: refs.clone() };
         Some(para::layout_blocks(self.ctx, &hf.blocks, w, &Story::HeaderFooter(rid.clone()), &[], None, &mut counters, Some(&pc)))
     }
 
@@ -686,12 +769,13 @@ impl<'c, 'a> Flow<'c, 'a> {
         let s = &self.sect;
         let mut body_top = s.margin_top;
         let mut body_bottom = s.page_h - s.margin_bottom;
-        if let Some(fr) = self.header_frag(&h, self.page_number, 0) {
+        let none = Default::default();
+        if let Some(fr) = self.header_frag(&h, self.page_number, 0, &none) {
             if !s.top_fixed {
                 body_top = body_top.max(s.margin_header + fr.height);
             }
         }
-        if let Some(fr) = self.header_frag(&f, self.page_number, 0) {
+        if let Some(fr) = self.header_frag(&f, self.page_number, 0, &none) {
             if !s.bottom_fixed {
                 body_bottom = body_bottom.min(s.page_h - s.margin_footer - fr.height);
             }
@@ -1311,7 +1395,9 @@ pub fn layout_document_reusing(doc: &Document, fonts: &FontDb, opts: &LayoutOpti
     let mut last_sec = usize::MAX;
     let mut page_in_sec = 0;
     let mut pages = std::mem::take(&mut flow.pages);
+    let mut stylerefs = StyleRefs::new(ctx.doc);
     for page in pages.iter_mut() {
+        let refs = std::rc::Rc::new(stylerefs.page(ctx.doc, page));
         if page.section != last_sec {
             let sp = &sections[page.section.min(sections.len() - 1)].1;
             for k in 0..3 {
@@ -1335,7 +1421,7 @@ pub fn layout_document_reusing(doc: &Document, fonts: &FontDb, opts: &LayoutOpti
         let mut extra_items = Vec::new();
         let mut extra_lines = Vec::new();
         let mut hf_objects = Vec::new();
-        if let Some(mut fr) = flow.header_frag(&h, page.number, total) {
+        if let Some(mut fr) = flow.header_frag(&h, page.number, total, &refs) {
             fr.translate(x, sp.margin_header);
             hf_objects.extend(fr.objects.drain(..).map(|(s, o, _)| (s, o)));
             for (it, _) in fr.floats.drain(..) {
@@ -1344,7 +1430,7 @@ pub fn layout_document_reusing(doc: &Document, fonts: &FontDb, opts: &LayoutOpti
             extra_items.extend(fr.items);
             extra_lines.extend(fr.lines);
         }
-        if let Some(mut fr) = flow.header_frag(&f, page.number, total) {
+        if let Some(mut fr) = flow.header_frag(&f, page.number, total, &refs) {
             let y = sp.page_h - sp.margin_footer - fr.height;
             fr.translate(x, y);
             hf_objects.extend(fr.objects.drain(..).map(|(s, o, _)| (s, o)));
