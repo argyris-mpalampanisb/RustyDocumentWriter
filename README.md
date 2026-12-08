@@ -94,7 +94,7 @@ We open the test documents in a **reference word processor**, record where every
 - 🔒 Restrict editing (read only, comments, tracked changes) with a SHA-512 password, as Word does
 - 🀄 East Asian document grids
 - 🖼️ Page design: page borders (9 line styles, shadow, from the page edge or the text, first page only…), text and picture watermarks (diagonal or horizontal, semitransparent, washout) that render rotated on screen and in PDF, cover pages (6 designs), drop caps (dropped or in the margin), line numbers and automatic hyphenation (Knuth–Liang patterns for 80 languages, picked from each run's language)
-- 📖 Chapter themes (Design ▸ Chapters): four original book-style packs (Explorer's Journal, Clockwork, Seafarer, Keys & Doors), each with its own emblem, flourishes, page-number band, fonts and ink. Insert Chapter adds a chapter opener: at the top of the chapter's first page (section break, emblem, automatically numbered "Chapter N", title, sunk start, drop cap) or a full-page "found document" (aged paper with stains and faint handwriting, ornamental corners, a typewriter label taped onto the page, a large emblem; the text starts on the next page); running heads show the current chapter's title on odd pages (a real `STYLEREF` field, updated by Word and LibreOffice too) and the emblem on even pages; decorated page numbers, book typography, tinted paper and a paper texture on every page
+- 📖 Chapter themes (Design ▸ Chapters): four original book-style packs (Explorer's Journal, Clockwork, Seafarer, Keys & Doors), each with its own emblem, flourishes, page-number band, fonts and ink. Insert Chapter adds a chapter opener: at the top of the chapter's first page (section break, emblem, automatically numbered "Chapter N", title, sunk start, drop cap) or a full-page "found document" (aged paper with stains and faint handwriting, ornamental corners, a typewriter label taped onto the page, a large emblem; the text starts on the next page); running heads show the current chapter's title on odd pages (a real `STYLEREF` field, updated by Word and LibreOffice too) and the emblem on even pages; decorated page numbers, book typography, tinted paper and a paper texture on every page. A chapter can keep its own emblem (also in its running heads); a themed contents page (taped typewriter label, "Ch. 1.", dotted leaders, real `PAGEREF` page numbers) follows the chapters as they're added; Tape Picture turns a picture into a taped-in snapshot (white border, slight tilt, shadow, two strips of tape)
 - 🎨 Document themes: 12 themes, 14 colour schemes, 14 font pairs, 7 effect styles and 7 paragraph-spacing presets, with Set as Default for new documents
 - 📥 Opens .docx, .docm, .dotx and .dotm natively, and .doc, .odt, .rtf, .html and .txt by converting them with [LibreOffice](https://www.libreoffice.org) when it's installed
 - 📤 Exports to PDF exactly as laid out on screen, with real, searchable text in embedded (subsetted) fonts and pictures in their own format (no LibreOffice needed), and to .odt, .doc, .rtf, .html and .txt
@@ -267,7 +267,7 @@ src/
 - [x] ✉️ Mailings & View: envelopes, labels, mail merge, read mode, web layout, outline, draft, split view, new window
 - [x] 📖 Chapter themes: theme packs, chapter openers, running heads, decorated page numbers
 - [x] 📜 Full-page "found document" chapter openers and paper textures
-- [ ] 🗂️ Themed contents page, taped-in pictures, an emblem per chapter
+- [x] 🗂️ Themed contents page, taped-in pictures, an emblem per chapter
 
 ---
 

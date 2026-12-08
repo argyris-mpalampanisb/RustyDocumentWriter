@@ -40,9 +40,41 @@ fn main() {
             }
             at = edit::insert_text(&mut doc, &at, text, None);
         }
-        let opts = ChapterOptions { title: title.to_string(), label: label.into(), odd_page: false, emblem: true, drop_cap: true, full_page: c == 1 };
+        // Chapter 2 opens with a found document, chapter 3 keeps the Keys & Doors emblem (or the compass).
+        let own = if pk.id == "keys" { "explorer" } else { "keys" };
+        let opts = ChapterOptions {
+            title: title.to_string(),
+            label: label.into(),
+            odd_page: false,
+            emblem: true,
+            drop_cap: true,
+            full_page: c == 1,
+            emblem_pack: (c == 2).then_some(own),
+        };
         doc.insert_chapter(&start, pk, &opts, &fonts);
     }
+    // A taped-in picture in chapter 1 (a made-up "photo": a sky over the sea), after its third paragraph.
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_fn(480, 320, |x, y| {
+        let t = y as f32 / 320.0;
+        if y > 200 { image::Rgba([40, 80 + (x % 40) as u8, 120, 255]) } else { image::Rgba([(200.0 - 90.0 * t) as u8, (215.0 - 60.0 * t) as u8, 235, 255]) }
+    })
+    .write_to(&mut png, image::ImageFormat::Png)
+    .unwrap();
+    let rid = doc.add_image(png.into_inner(), "png");
+    let id = doc.next_drawing_id();
+    let d = edit::image_drawing(&rid, 216.0, 144.0, id, "Photo");
+    let at = edit::Pos::body(vec![6], 0);
+    let at = edit::split_paragraph(&mut doc, &at);
+    edit::insert_item(&mut doc, &edit::Pos::body(vec![at.path[0] - 1], 0), rusty_document_writer::model::RunItem::Drawing(d), None);
+    if let Some(rusty_document_writer::model::Block::Paragraph(p)) = doc.body.get_mut(at.path[0] - 1) {
+        p.ppr_mut().set_child(rusty_document_writer::xml::Element::new("w:jc").with_attr("w:val", "center"), rusty_document_writer::props::PPR_ORDER);
+        p.ppr_mut().set_child(rusty_document_writer::xml::Element::new("w:ind").with_attr("w:firstLine", "0"), rusty_document_writer::props::PPR_ORDER);
+    }
+    doc.tape_picture(&[at.path[0] - 1], 0).expect("taped picture");
+    assert_eq!(doc.tape_picture(&[at.path[0] - 1], 0), Err(rusty_document_writer::chapters::TapeError::AlreadyTaped));
+    // The contents at the very start.
+    doc.insert_chapter_contents(&edit::start_of_doc(&doc), pk, if greek { "Περιεχόμενα" } else { "Contents" }, &fonts);
     doc.save_as(std::path::Path::new(&out)).expect("save");
     println!("wrote {out}");
 }

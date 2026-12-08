@@ -236,6 +236,8 @@ pub enum Cmd {
     ApplyChapterTheme(&'static str),
     InsertChapterDialog,
     InsertChapter(&'static str, rusty_document_writer::chapters::ChapterOptions),
+    ChapterContents,
+    TapePicture,
     // References
     InsertToc(Option<rusty_document_writer::references::TocOptions>),
     ApplyToc(rusty_document_writer::references::TocOptions),
@@ -1667,6 +1669,8 @@ impl App {
             Cmd::ApplyChapterTheme(id) => self.apply_chapter_theme(id),
             Cmd::InsertChapterDialog => self.open_insert_chapter(),
             Cmd::InsertChapter(id, opts) => self.insert_chapter(id, &opts),
+            Cmd::ChapterContents => self.chapter_contents(),
+            Cmd::TapePicture => self.tape_picture(),
             Cmd::WordCount => self.dialog = Dialog::WordCount,
             Cmd::About => {
                 self.dialog = Dialog::Message(

@@ -1607,6 +1607,14 @@ fn design(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         if big(ui, Icon::CoverPage, "Insert\nChapter", false, true).clicked() {
             cmds.push(Cmd::InsertChapterDialog);
         }
+        column(ui, |ui| {
+            if small(ui, Icon::Toc, "Contents", false, true).clicked() {
+                cmds.push(Cmd::ChapterContents);
+            }
+            if small(ui, Icon::Pictures, "Tape Picture", false, app.sel_obj.is_some()).clicked() {
+                cmds.push(Cmd::TapePicture);
+            }
+        });
     });
 }
 

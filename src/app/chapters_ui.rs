@@ -14,6 +14,8 @@ pub struct ChapterDlg {
     emblem: bool,
     drop_cap: bool,
     full_page: bool,
+    /// The chapter's own emblem (a pack id), or the theme's.
+    emblem_pack: Option<&'static str>,
     focus: bool,
 }
 
@@ -100,7 +102,7 @@ fn default_label(app: &App) -> String {
 impl App {
     pub(super) fn open_insert_chapter(&mut self) {
         let pack = self.doc.chapter_theme().map(|p| p.id).unwrap_or("explorer");
-        self.chapter_dlg = Some(ChapterDlg { title: String::new(), label: default_label(self), pack, odd_page: false, emblem: true, drop_cap: true, full_page: false, focus: true });
+        self.chapter_dlg = Some(ChapterDlg { title: String::new(), label: default_label(self), pack, odd_page: false, emblem: true, drop_cap: true, full_page: false, emblem_pack: None, focus: true });
     }
 
     pub(super) fn apply_chapter_theme(&mut self, id: &str) {
@@ -122,11 +124,52 @@ impl App {
         let fonts = self.fonts.clone();
         let at = self.caret.clone();
         let p = self.doc.insert_chapter(&at, pk, opts, &fonts);
+        // The contents list follows the chapters.
+        if self.doc.has_chapter_contents() {
+            self.doc.update_chapter_contents(&fonts);
+        }
         self.invalidate();
         self.caret = rusty_document_writer::edit::clamp(&self.doc, &p);
         self.anchor = self.caret.clone();
         self.scroll_to_caret = true;
         self.update_toolbar();
+    }
+}
+
+impl App {
+    /// Design ▸ Contents: the themed contents at the caret (or brought up to date).
+    pub(super) fn chapter_contents(&mut self) {
+        let pk = self.doc.chapter_theme().unwrap_or(&chapters::PACKS[0]);
+        self.checkpoint("design");
+        let lang = self.doc.styles.default_rpr.as_ref().and_then(|r| r.child("w:lang")).and_then(|l| l.attr("w:val")).unwrap_or("").to_string();
+        let greek = lang.starts_with("el") || super::i18n::current() == super::i18n::Lang::El || self.doc.chapter_titles().iter().any(|t| t.chars().any(|c| ('\u{370}'..='\u{3FF}').contains(&c)));
+        let heading = if greek { "Περιεχόμενα" } else { "Contents" };
+        let fonts = self.fonts.clone();
+        let at = self.caret.clone();
+        let p = self.doc.insert_chapter_contents(&at, pk, heading, &fonts);
+        self.invalidate();
+        self.caret = rusty_document_writer::edit::clamp(&self.doc, &p);
+        self.anchor = self.caret.clone();
+        self.scroll_to_caret = true;
+    }
+
+    /// Design ▸ Tape Picture: the selected picture becomes a taped-in snapshot.
+    pub(super) fn tape_picture(&mut self) {
+        let Some((path, off)) = self.sel_obj.clone() else {
+            self.dialog = super::Dialog::Message(tr("Tape Picture").into(), tr("Select a picture first: click it once, then choose Tape Picture.").into());
+            return;
+        };
+        self.checkpoint("design");
+        match self.doc.tape_picture(&path, off) {
+            Ok(()) => self.invalidate(),
+            Err(e) => {
+                let msg = match e {
+                    chapters::TapeError::AlreadyTaped => tr("This picture is already taped onto the page."),
+                    chapters::TapeError::NotAPicture => tr("Only pictures can be taped onto the page."),
+                };
+                self.dialog = super::Dialog::Message(tr("Tape Picture").into(), msg.into());
+            }
+        }
     }
 }
 
@@ -180,7 +223,21 @@ pub fn dialog(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
             ui.end_row();
         });
         ui.add_space(4.0);
-        ui.checkbox(&mut d.emblem, tr("Emblem above the title"));
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut d.emblem, tr("Emblem above the title"));
+            ui.add_enabled_ui(d.emblem, |ui| {
+                let shown = match d.emblem_pack.and_then(chapters::pack) {
+                    Some(p) => pack_name(p),
+                    None => tr("The theme's"),
+                };
+                egui::ComboBox::from_id_salt("chapter-emblem").selected_text(shown).width(170.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut d.emblem_pack, None, tr("The theme's"));
+                    for p in chapters::PACKS {
+                        ui.selectable_value(&mut d.emblem_pack, Some(p.id), pack_name(p));
+                    }
+                });
+            });
+        });
         ui.checkbox(&mut d.drop_cap, tr("Drop cap on the first paragraph"));
         // A small preview: the emblem, label and title as they will be set.
         ui.add_space(8.0);
@@ -190,6 +247,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
             let v = u32::from_str_radix(h, 16).unwrap_or(0);
             Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
         };
+        let emblem_id = d.emblem_pack.unwrap_or(pk.id);
         let p = ui.painter();
         p.rect_filled(rect, 3.0, hex(pk.paper));
         if d.full_page {
@@ -211,7 +269,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
             p.text(egui::pos2(label.center().x, label.top() + 13.0), egui::Align2::CENTER_CENTER, format!("{} ({n})", d.label.trim()), egui::FontId::monospace(11.0), hex(pk.ink));
             let title = if d.title.trim().is_empty() { tr("Chapter title").to_string() } else { d.title.trim().to_string() };
             p.text(egui::pos2(label.center().x, label.top() + 32.0), egui::Align2::CENTER_CENTER, title.to_uppercase(), egui::FontId::monospace(12.0), hex(pk.ink));
-            if d.emblem && let Some(t) = tex.get(chapters::PACKS.iter().position(|x| x.id == pk.id).unwrap_or(0)) {
+            if d.emblem && let Some(t) = tex.get(chapters::PACKS.iter().position(|x| x.id == emblem_id).unwrap_or(0)) {
                 let r = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 110.0), vec2(64.0, 64.0));
                 p.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
             }
@@ -219,7 +277,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         if !d.full_page {
             // The in-page opener: emblem, label and title.
             let mut y = rect.top() + 12.0;
-            if d.emblem && let Some(t) = tex.get(chapters::PACKS.iter().position(|x| x.id == pk.id).unwrap_or(0)) {
+            if d.emblem && let Some(t) = tex.get(chapters::PACKS.iter().position(|x| x.id == emblem_id).unwrap_or(0)) {
                 let r = egui::Rect::from_center_size(egui::pos2(rect.center().x, y + 28.0), vec2(56.0, 56.0));
                 p.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                 y += 64.0;
@@ -244,7 +302,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         cancel = true;
     }
     if ok {
-        let opts = ChapterOptions { title: d.title.clone(), label: d.label.clone(), odd_page: d.odd_page, emblem: d.emblem, drop_cap: d.drop_cap, full_page: d.full_page };
+        let opts = ChapterOptions { title: d.title.clone(), label: d.label.clone(), odd_page: d.odd_page, emblem: d.emblem, drop_cap: d.drop_cap, full_page: d.full_page, emblem_pack: d.emblem_pack };
         cmds.push(Cmd::InsertChapter(d.pack, opts));
     }
     if ok || cancel {
