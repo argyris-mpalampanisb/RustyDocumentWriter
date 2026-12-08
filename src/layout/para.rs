@@ -2039,6 +2039,10 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
     if let Some((margin, lines, h_space)) = pp0.drop_cap
         && matches!(siblings.get(idx + 1), Some(Block::Paragraph(_)))
     {
+        // "Page break before" on the cap starts the capped paragraph on a new page (as in Word).
+        if pp0.page_break_before && !flow.at_top {
+            flow.page_break();
+        }
         let mut counters = flow.counters.clone();
         let m = measure(ctx, p, &Story::Body, flow.col_w(), None, &mut counters, None, None, |_, _, _| LineLimits { left: 0.0, right: 0.0, push: 0.0 });
         let width = m.lines.first().map(|l| {
@@ -2179,6 +2183,16 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
         ind: (m.pp.ind_left as i32, m.pp.ind_right as i32),
     };
     let grouped_with_prev = flow.last_border_group.as_ref() == Some(&key) && (visible(&key.top).is_some() || visible(&key.left).is_some());
+    // The next paragraph joins this box (same borders and indents): no bottom border between them, as in Word.
+    let grouped_with_next = (visible(&key.bottom).is_some() || visible(&key.left).is_some())
+        && match siblings.get(idx + 1) {
+            Some(Block::Paragraph(np)) => {
+                let npp = ctx.res.para(np.ppr.as_ref(), None);
+                npp.drop_cap.is_none()
+                    && BorderKey { left: npp.border_left.clone(), right: npp.border_right.clone(), top: npp.border_top.clone(), bottom: npp.border_bottom.clone(), ind: (npp.ind_left as i32, npp.ind_right as i32) } == key
+            }
+            _ => false,
+        };
     while li < n {
         let gap_here = if first_frag { gap } else { 0.0 };
         let top_extra = if first_frag && !grouped_with_prev { bt } else { 0.0 };
@@ -2267,8 +2281,8 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
         let finished = li >= n;
         let y_end = flow.y;
         let page = flow.pages.last_mut().unwrap();
-        decorate(&m.pp, col_x, col_w, y_start, y_end, first_frag && !grouped_with_prev, finished, &mut page.items, insert_at);
-        if finished {
+        decorate(&m.pp, col_x, col_w, y_start, y_end, first_frag && !grouped_with_prev, finished && !grouped_with_next, &mut page.items, insert_at);
+        if finished && !grouped_with_next {
             flow.y += bb;
         }
         flow.at_top = false;

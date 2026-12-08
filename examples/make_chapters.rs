@@ -1,7 +1,8 @@
 //! Writes a short book in a chapter theme: three chapters (in-page openers with emblem, label,
 //! title and drop cap), running heads (chapter title / emblem on alternate pages) and decorated
 //! page numbers. `cargo run --release --example make_chapters -- out.docx [pack] [el]`
-//! (packs: explorer, clockwork, seafarer, keys; `el` = Greek text and "Κεφάλαιο").
+//! (packs: explorer, clockwork, seafarer, keys; `el` = Greek text and "Κεφάλαιο"). Chapter 2 has a full-page
+//! "found document" opener; every page has the paper texture.
 
 use rusty_document_writer::chapters::{self, ChapterOptions};
 use rusty_document_writer::document::Document;
@@ -39,7 +40,7 @@ fn main() {
             }
             at = edit::insert_text(&mut doc, &at, text, None);
         }
-        let opts = ChapterOptions { title: title.to_string(), label: label.into(), odd_page: false, emblem: true, drop_cap: true };
+        let opts = ChapterOptions { title: title.to_string(), label: label.into(), odd_page: false, emblem: true, drop_cap: true, full_page: c == 1 };
         doc.insert_chapter(&start, pk, &opts, &fonts);
     }
     doc.save_as(std::path::Path::new(&out)).expect("save");

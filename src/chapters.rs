@@ -26,6 +26,14 @@ use crate::xml::{self, Element, Node};
 
 const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
 const DOC_VAR: &str = "RDW.ChapterTheme";
+/// The found-document label's typewriter face (all packs).
+const TYPEWRITER: &str = "Courier New";
+/// Names of the pictures this module adds (found again to replace them).
+const PAPER_NAME: &str = "Chapter Paper";
+const DOCUMENT_NAME: &str = "Chapter Document";
+const TAPE_NAME: &str = "Chapter Tape";
+/// Space above the found-document label (twips).
+const LABEL_BEFORE: f32 = 1800.0;
 /// The style the running head looks up.
 pub const TITLE_STYLE_NAME: &str = "Chapter Title";
 
@@ -46,7 +54,13 @@ pub struct Pack {
     pub emblem: &'static [u8],
     pub flourish: &'static [u8],
     pub band: &'static [u8],
+    /// Page texture (every page) and the full-page "found document" opener (JPEG, A4 proportions).
+    pub texture: &'static [u8],
+    pub document: &'static [u8],
 }
+
+/// A strip of masking tape (the found-document label is taped onto the page).
+pub const TAPE: &[u8] = include_bytes!("../assets/chapters/tape.png");
 
 pub const PACKS: &[Pack] = &[
     Pack {
@@ -61,6 +75,8 @@ pub const PACKS: &[Pack] = &[
         emblem: include_bytes!("../assets/chapters/explorer/emblem.png"),
         flourish: include_bytes!("../assets/chapters/explorer/flourish.png"),
         band: include_bytes!("../assets/chapters/explorer/band.png"),
+        texture: include_bytes!("../assets/chapters/explorer/paper.jpg"),
+        document: include_bytes!("../assets/chapters/explorer/document.jpg"),
     },
     Pack {
         id: "clockwork",
@@ -74,6 +90,8 @@ pub const PACKS: &[Pack] = &[
         emblem: include_bytes!("../assets/chapters/clockwork/emblem.png"),
         flourish: include_bytes!("../assets/chapters/clockwork/flourish.png"),
         band: include_bytes!("../assets/chapters/clockwork/band.png"),
+        texture: include_bytes!("../assets/chapters/clockwork/paper.jpg"),
+        document: include_bytes!("../assets/chapters/clockwork/document.jpg"),
     },
     Pack {
         id: "seafarer",
@@ -87,6 +105,8 @@ pub const PACKS: &[Pack] = &[
         emblem: include_bytes!("../assets/chapters/seafarer/emblem.png"),
         flourish: include_bytes!("../assets/chapters/seafarer/flourish.png"),
         band: include_bytes!("../assets/chapters/seafarer/band.png"),
+        texture: include_bytes!("../assets/chapters/seafarer/paper.jpg"),
+        document: include_bytes!("../assets/chapters/seafarer/document.jpg"),
     },
     Pack {
         id: "keys",
@@ -100,6 +120,8 @@ pub const PACKS: &[Pack] = &[
         emblem: include_bytes!("../assets/chapters/keys/emblem.png"),
         flourish: include_bytes!("../assets/chapters/keys/flourish.png"),
         band: include_bytes!("../assets/chapters/keys/band.png"),
+        texture: include_bytes!("../assets/chapters/keys/paper.jpg"),
+        document: include_bytes!("../assets/chapters/keys/document.jpg"),
     },
 ];
 
@@ -114,11 +136,13 @@ pub struct ThemeOptions {
     pub page_numbers: bool,
     pub typography: bool,
     pub paper: bool,
+    /// A paper texture behind every page (a picture in the headers, like a watermark).
+    pub texture: bool,
 }
 
 impl Default for ThemeOptions {
     fn default() -> Self {
-        ThemeOptions { running_heads: true, page_numbers: true, typography: true, paper: true }
+        ThemeOptions { running_heads: true, page_numbers: true, typography: true, paper: true, texture: true }
     }
 }
 
@@ -132,6 +156,9 @@ pub struct ChapterOptions {
     pub odd_page: bool,
     pub emblem: bool,
     pub drop_cap: bool,
+    /// A full-page "found document" opener (aged paper, taped label, large emblem); the text starts
+    /// on the next page. Otherwise the opener sits at the top of the chapter's first page.
+    pub full_page: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -143,6 +170,9 @@ fn png_size(bytes: &[u8]) -> (f32, f32) {
         let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
         let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
         return (w.max(1) as f32, h.max(1) as f32);
+    }
+    if let Ok(img) = image::load_from_memory(bytes) {
+        return (img.width().max(1) as f32, img.height().max(1) as f32);
     }
     (1.0, 1.0)
 }
@@ -196,7 +226,11 @@ impl Document {
         if self.package.get(&path).is_none_or(|b| b != bytes) {
             self.package.set(&path, bytes.to_vec());
         }
-        self.package.ensure_default_content_type("png", "image/png");
+        if name.ends_with(".jpg") {
+            self.package.ensure_default_content_type("jpg", "image/jpeg");
+        } else {
+            self.package.ensure_default_content_type("png", "image/png");
+        }
         self.images.insert(path.clone(), std::sync::Arc::new(bytes.to_vec()));
         let existing = self.package.rels(part).into_iter().find(|r| r.rel_type == opc::REL_IMAGE && !r.external && opc::Package::resolve_target(part, &r.target) == path);
         let rid = match existing {
@@ -226,6 +260,34 @@ impl Document {
         let pos = (raise_pt * 2.0).round() as i32;
         let rpr = if pos != 0 { format!(r#"<w:rPr><w:position w:val="{pos}"/></w:rPr>"#) } else { String::new() };
         format!("<w:r>{rpr}{}</w:r>", d.to_xml())
+    }
+
+    /// A floating picture run: `bytes` stored as `media`, `w`×`h` points at (`x`, `y`) from `h_rel`/`v_rel`
+    /// (`page`, `margin`, `paragraph`…), rotated `rot` degrees, behind or in front of the text, no wrapping.
+    #[allow(clippy::too_many_arguments)]
+    fn float_run(&mut self, part: &str, media: &str, bytes: &[u8], name: &str, (x, y, w, h): (f32, f32, f32, f32), (h_rel, v_rel): (&str, &str), rot: f32, behind: bool, id: &mut u32) -> String {
+        let rid = self.chapter_image(part, media, bytes);
+        let emu = |pt: f32| ((pt * 12700.0).round() as i64).to_string();
+        let (cx, cy) = (emu(w), emu(h));
+        let rot = ((rot * 60000.0).round() as i64).rem_euclid(21_600_000);
+        let n = *id;
+        *id += 1;
+        let behind = if behind { "1" } else { "0" };
+        let z = if behind == "1" { 251_658_240 + n } else { 251_659_264 + n };
+        format!(
+            r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="{z}" behindDoc="{behind}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="{h_rel}"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="{v_rel}"><wp:posOffset>{}</wp:posOffset></wp:positionV><wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="{n}" name="{}"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="{n}" name="{}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm rot="{rot}"><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#,
+            emu(x),
+            emu(y),
+            esc(name),
+            esc(name)
+        )
+    }
+
+    /// The page size of the section holding body block `idx` (points).
+    fn page_size_at(&self, idx: usize) -> (f32, f32) {
+        let secs = self.sections();
+        let s = secs.iter().find(|(end, _)| *end >= idx).unwrap_or(secs.last().expect("final section"));
+        (s.1.page_w, s.1.page_h)
     }
 
     /// The narrowest text width of the document's sections (points).
@@ -264,6 +326,10 @@ fn style_xml(pk: &Pack) -> Vec<(&'static str, String)> {
                 &format!(r#"{disp}<w:caps/>{ink}<w:spacing w:val="20"/><w:sz w:val="34"/><w:szCs w:val="34"/>"#),
             ),
         ),
+        (
+            "ChapterDocLabel",
+            st("ChapterDocLabel", "Chapter Document Label", "ChapterTitle", "", &format!(r#"<w:keepNext/><w:spacing w:before="{}" w:after="0" w:line="240" w:lineRule="auto"/>{centered}"#, LABEL_BEFORE), &format!(r#"{}{ink}<w:sz w:val="24"/><w:szCs w:val="24"/>"#, fonts_xml(TYPEWRITER))),
+        ),
         ("ChapterFirstParagraph", st("ChapterFirstParagraph", "Chapter First Paragraph", "Normal", "", r#"<w:ind w:firstLine="0"/>"#, "")),
         (
             "ChapterRunningHead",
@@ -281,6 +347,19 @@ fn style_xml(pk: &Pack) -> Vec<(&'static str, String)> {
             ),
         ),
     ]
+}
+
+/// Does this run hold a drawing named `name`?
+fn run_has_drawing(i: &model::Inline, names: &[&str]) -> bool {
+    let model::Inline::Run(r) = i else { return false };
+    r.items.iter().any(|it| matches!(it, model::RunItem::Drawing(d) if d.find_local("docPr").and_then(|p| p.attr("name")).is_some_and(|n| names.contains(&n))))
+}
+
+fn inlines_of(x: &str) -> Vec<model::Inline> {
+    match parse_block(&format!("<w:p>{x}</w:p>")) {
+        Block::Paragraph(p) => p.inlines,
+        _ => Vec::new(),
+    }
 }
 
 fn style_id_of(e: &Element) -> Option<&str> {
@@ -463,6 +542,69 @@ impl Document {
         }
     }
 
+    /// The paper texture: a page-sized picture behind the text in every header (or none).
+    fn paper_texture(&mut self, pk: &Pack, on: bool) {
+        for hf in self.header_footers.values_mut() {
+            for b in hf.blocks.iter_mut() {
+                if let Block::Paragraph(p) = b {
+                    let n = p.inlines.len();
+                    p.inlines.retain(|i| !run_has_drawing(i, &[PAPER_NAME]));
+                    hf.dirty |= p.inlines.len() != n;
+                }
+            }
+        }
+        if !on {
+            return;
+        }
+        let (pw, ph) = self.page_size_at(0);
+        let mut id = self.next_drawing_id();
+        for kind in ["default", "even", "first"] {
+            let rid = self.shared_hf(false, kind);
+            let part = self.header_footers[&rid].part.clone();
+            let run = self.float_run(&part, &format!("chapter-{}-paper.jpg", pk.id), pk.texture, PAPER_NAME, (0.0, 0.0, pw, ph), ("page", "page"), 0.0, true, &mut id);
+            let runs = inlines_of(&run);
+            let hf = self.header_footers.get_mut(&rid).expect("shared header");
+            let at = hf.blocks.iter().position(|b| matches!(b, Block::Paragraph(_)) && !model::block_to_xml(b).to_xml().contains("Watermarks"));
+            match at {
+                Some(k) => {
+                    if let Block::Paragraph(p) = &mut hf.blocks[k] {
+                        for (j, r) in runs.into_iter().enumerate() {
+                            p.inlines.insert(j, r);
+                        }
+                    }
+                }
+                None => {
+                    let mut p = Paragraph::with_style("ChapterRunningHead");
+                    p.inlines = runs;
+                    hf.blocks.push(Block::Paragraph(p));
+                }
+            }
+            hf.dirty = true;
+        }
+    }
+
+    /// The found-document opener's pictures: the aged page behind everything and two strips of tape
+    /// over the label's top corners (`ind` = the label's left/right indent, `tw` = text width, points).
+    fn document_runs(&mut self, pk: &Pack, idx: usize, ind: f32, tw: f32, id: &mut u32) -> String {
+        let main = self.main_part.clone();
+        let (pw, ph) = self.page_size_at(idx);
+        let art = self.float_run(&main, &format!("chapter-{}-document.jpg", pk.id), pk.document, DOCUMENT_NAME, (0.0, 0.0, pw, ph), ("page", "page"), 0.0, true, id);
+        // The label opens its page (a new section), LABEL_BEFORE below the top margin: positions from the
+        // margin agree in Word, LibreOffice and here (paragraph-relative ones don't).
+        let (tw_, th) = (66.0, 20.0);
+        let top = LABEL_BEFORE / 20.0;
+        let t1 = self.float_run(&main, "chapter-tape.png", TAPE, TAPE_NAME, (ind - tw_ * 0.45, top - 15.0, tw_, th), ("margin", "margin"), -13.0, false, id);
+        let t2 = self.float_run(&main, "chapter-tape.png", TAPE, TAPE_NAME, (tw - ind - tw_ * 0.55, top - 13.0, tw_, th), ("margin", "margin"), 11.0, false, id);
+        format!("{art}{t1}{t2}")
+    }
+
+    /// The text width of the section holding body block `idx` (points).
+    fn text_width_at(&self, idx: usize) -> f32 {
+        let secs = self.sections();
+        let s = &secs.iter().find(|(end, _)| *end >= idx).unwrap_or(secs.last().expect("final section")).1;
+        (s.page_w - s.margin_left - s.margin_right - s.gutter).max(144.0)
+    }
+
     /// Apply a chapter theme pack: styles, running heads, page numbers, typography, paper.
     pub fn apply_chapter_theme(&mut self, pk: &Pack, opts: &ThemeOptions) {
         self.write_chapter_styles(pk, opts.typography);
@@ -473,6 +615,7 @@ impl Document {
         if opts.page_numbers {
             self.page_number_bands(pk);
         }
+        self.paper_texture(pk, opts.texture);
         if opts.paper {
             self.shell.set_child(Element::new("w:background").with_attr("w:color", pk.paper), &["w:background", "w:body"]);
             // Word (and LibreOffice) show a page colour only with this setting.
@@ -490,13 +633,29 @@ impl Document {
         let mut id = self.next_drawing_id();
         let idx: Vec<usize> = self.body.iter().enumerate().filter(|(_, b)| matches!(b, Block::Paragraph(p) if p.style_id() == Some("ChapterEmblem"))).map(|(i, _)| i).collect();
         for i in idx {
-            let run = self.piece_run(&main, pk, "emblem", 100.0, 0.0, &mut id);
+            // Keep each emblem's size (found-document openers use a larger one).
+            let w = model::block_to_xml(&self.body[i]).find_local("extent").and_then(|e| e.attr("cx")).and_then(|v| v.parse::<f32>().ok()).map(|cx| cx / 12700.0).unwrap_or(100.0);
+            let run = self.piece_run(&main, pk, "emblem", w, 0.0, &mut id);
             let p = format!(r#"<w:p><w:pPr><w:pStyle w:val="ChapterEmblem"/></w:pPr>{run}</w:p>"#);
             let mut nb = parse_block(&p);
             if let (Block::Paragraph(np), Some(Block::Paragraph(old))) = (&mut nb, self.body.get(i)) {
                 np.ppr = old.ppr.clone();
             }
             self.body[i] = nb;
+        }
+        // Found-document labels: the aged page and the tape follow the pack too.
+        let labels: Vec<usize> = self.body.iter().enumerate().filter(|(_, b)| matches!(b, Block::Paragraph(p) if p.style_id() == Some("ChapterDocLabel"))).map(|(i, _)| i).collect();
+        for i in labels {
+            let Some(Block::Paragraph(p)) = self.body.get(i) else { continue };
+            let ind = p.ppr.as_ref().and_then(|pp| pp.child("w:ind")).and_then(|e| e.attr("w:left")).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0) / 20.0;
+            let tw = self.text_width_at(i);
+            let runs = inlines_of(&self.document_runs(pk, i, ind, tw, &mut id));
+            if let Some(Block::Paragraph(p)) = self.body.get_mut(i) {
+                p.inlines.retain(|x| !run_has_drawing(x, &[DOCUMENT_NAME, TAPE_NAME]));
+                for (j, r) in runs.into_iter().enumerate() {
+                    p.inlines.insert(j, r);
+                }
+            }
         }
     }
 }
@@ -579,6 +738,41 @@ impl Document {
         let main = self.main_part.clone();
         let mut id = self.next_drawing_id();
         let mut blocks = Vec::new();
+        if opts.full_page {
+            // A taped typewriter label on aged paper, the emblem below it; the text starts on the next page.
+            let tw = self.text_width_at(i);
+            let box_w = (tw * 0.62).min(270.0);
+            let ind = (tw - box_w) / 2.0;
+            let tw20 = (ind * 20.0).round() as i64;
+            let edge = |side: &str| format!(r#"<w:{side} w:val="single" w:sz="4" w:space="8" w:color="B9A98A"/>"#);
+            let boxed = format!(
+                r#"<w:pBdr>{}{}{}{}</w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="FFFDF6"/>"#,
+                edge("top"),
+                edge("left"),
+                edge("bottom"),
+                edge("right")
+            );
+            let ind_xml = format!(r#"<w:ind w:left="{tw20}" w:right="{tw20}" w:firstLine="0"/>"#);
+            let pics = self.document_runs(pk, i, ind, tw, &mut id);
+            let label = format!(
+                r#"<w:p><w:pPr><w:pStyle w:val="ChapterDocLabel"/>{boxed}{ind_xml}</w:pPr>{pics}{}{}{}</w:p>"#,
+                text_run("", &format!("{} (", opts.label.trim())),
+                field("", "SEQ Chapter \\* ARABIC", "1"),
+                text_run("", ")")
+            );
+            blocks.push(parse_block(&label));
+            let tt = format!(r#"{}<w:sz w:val="26"/><w:szCs w:val="26"/>"#, fonts_xml(TYPEWRITER));
+            blocks.push(parse_block(&format!(
+                r#"<w:p><w:pPr><w:pStyle w:val="ChapterTitle"/>{boxed}<w:spacing w:before="0" w:after="0"/>{ind_xml}</w:pPr>{}</w:p>"#,
+                text_run(&tt, opts.title.trim())
+            )));
+            let title_at = i + 1;
+            if opts.emblem {
+                let run = self.piece_run(&main, pk, "emblem", 150.0, 0.0, &mut id);
+                blocks.push(parse_block(&format!(r#"<w:p><w:pPr><w:pStyle w:val="ChapterEmblem"/><w:spacing w:before="1440"/></w:pPr>{run}</w:p>"#)));
+            }
+            return self.finish_chapter(i, blocks, title_at, pk, opts, fonts, true);
+        }
         if opts.emblem {
             let run = self.piece_run(&main, pk, "emblem", 100.0, 0.0, &mut id);
             blocks.push(parse_block(&format!(r#"<w:p><w:pPr><w:pStyle w:val="ChapterEmblem"/></w:pPr>{run}</w:p>"#)));
@@ -592,6 +786,12 @@ impl Document {
         blocks.push(parse_block(&label));
         blocks.push(parse_block(&format!(r#"<w:p><w:pPr><w:pStyle w:val="ChapterTitle"/></w:pPr>{}</w:p>"#, text_run("", opts.title.trim()))));
         let title_at = i + blocks.len() - 1;
+        self.finish_chapter(i, blocks, title_at, pk, opts, fonts, false)
+    }
+
+    /// Put the opener `blocks` at `i`, style the first paragraph after them, renumber, drop cap.
+    #[allow(clippy::too_many_arguments)]
+    fn finish_chapter(&mut self, i: usize, blocks: Vec<Block>, title_at: usize, pk: &Pack, opts: &ChapterOptions, fonts: &FontDb, new_page: bool) -> Pos {
         let n = blocks.len();
         for (k, b) in blocks.into_iter().enumerate() {
             self.body.insert(i + k, b);
@@ -602,11 +802,18 @@ impl Document {
         }
         if let Some(Block::Paragraph(p)) = self.body.get_mut(first) {
             p.ppr_mut().set_child(Element::new("w:pStyle").with_attr("w:val", "ChapterFirstParagraph"), PPR_ORDER);
+            if new_page {
+                p.ppr_mut().set_child(Element::new("w:pageBreakBefore"), PPR_ORDER);
+            }
         }
         self.renumber_chapters();
         let has_text = matches!(self.body.get(first), Some(Block::Paragraph(p)) if p.plain_text().chars().next().is_some_and(|c| !c.is_whitespace() && c != '\u{FFFC}'));
         if opts.drop_cap && has_text {
             let text = self.set_drop_cap(first, Some("drop"), 3, 0.0, fonts);
+            // The cap paragraph starts the page; the text beside it must not break again.
+            if let Some(Block::Paragraph(tp)) = self.body.get_mut(text) {
+                tp.ppr_mut().remove_child("w:pageBreakBefore");
+            }
             // The cap in the pack's display face and ink.
             if let Some(Block::Paragraph(cap)) = self.body.get_mut(text - 1) {
                 for it in cap.inlines.iter_mut() {

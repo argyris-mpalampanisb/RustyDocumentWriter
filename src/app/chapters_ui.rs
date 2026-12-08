@@ -13,6 +13,7 @@ pub struct ChapterDlg {
     odd_page: bool,
     emblem: bool,
     drop_cap: bool,
+    full_page: bool,
     focus: bool,
 }
 
@@ -86,6 +87,7 @@ pub fn theme_menu(app: &mut App, r: &egui::Response, cmds: &mut Vec<Cmd>) {
         ui.checkbox(&mut o.page_numbers, tr("Decorated page numbers"));
         ui.checkbox(&mut o.typography, tr("Book typography (justified, first-line indents)"));
         ui.checkbox(&mut o.paper, tr("Tinted paper"));
+        ui.checkbox(&mut o.texture, tr("Paper texture on every page"));
     });
 }
 
@@ -98,7 +100,7 @@ fn default_label(app: &App) -> String {
 impl App {
     pub(super) fn open_insert_chapter(&mut self) {
         let pack = self.doc.chapter_theme().map(|p| p.id).unwrap_or("explorer");
-        self.chapter_dlg = Some(ChapterDlg { title: String::new(), label: default_label(self), pack, odd_page: false, emblem: true, drop_cap: true, focus: true });
+        self.chapter_dlg = Some(ChapterDlg { title: String::new(), label: default_label(self), pack, odd_page: false, emblem: true, drop_cap: true, full_page: false, focus: true });
     }
 
     pub(super) fn apply_chapter_theme(&mut self, id: &str) {
@@ -164,6 +166,12 @@ pub fn dialog(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
                 }
             });
             ui.end_row();
+            ui.label(tr("Opener:"));
+            ui.vertical(|ui| {
+                ui.radio_value(&mut d.full_page, false, tr("At the top of the first page"));
+                ui.radio_value(&mut d.full_page, true, tr("A full page: a found document"));
+            });
+            ui.end_row();
             ui.label(tr("Start on:"));
             ui.horizontal(|ui| {
                 ui.radio_value(&mut d.odd_page, false, tr("Next page"));
@@ -184,17 +192,44 @@ pub fn dialog(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         };
         let p = ui.painter();
         p.rect_filled(rect, 3.0, hex(pk.paper));
-        let mut y = rect.top() + 12.0;
-        if d.emblem && let Some(t) = tex.get(chapters::PACKS.iter().position(|x| x.id == pk.id).unwrap_or(0)) {
-            let r = egui::Rect::from_center_size(egui::pos2(rect.center().x, y + 28.0), vec2(56.0, 56.0));
-            p.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-            y += 64.0;
-        } else {
-            y += 30.0;
+        if d.full_page {
+            // The taped label of a found document.
+            let label = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 40.0), vec2(230.0, 46.0));
+            p.rect_filled(label, 0.0, Color32::from_rgb(0xFF, 0xFD, 0xF6));
+            p.rect_stroke(label, 0.0, egui::Stroke::new(1.0, Color32::from_rgb(0xB9, 0xA9, 0x8A)), egui::StrokeKind::Inside);
+            for (x, a) in [(label.left(), -0.22f32), (label.right(), 0.19)] {
+                let t = egui::Rect::from_center_size(egui::pos2(x, label.top()), vec2(40.0, 11.0));
+                let pts: Vec<egui::Pos2> = [t.left_top(), t.right_top(), t.right_bottom(), t.left_bottom()]
+                    .iter()
+                    .map(|q| {
+                        let v = *q - t.center();
+                        t.center() + vec2(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos())
+                    })
+                    .collect();
+                p.add(egui::Shape::convex_polygon(pts, Color32::from_rgba_unmultiplied(0xDC, 0xD0, 0xAE, 0xC0), egui::Stroke::NONE));
+            }
+            p.text(egui::pos2(label.center().x, label.top() + 13.0), egui::Align2::CENTER_CENTER, format!("{} ({n})", d.label.trim()), egui::FontId::monospace(11.0), hex(pk.ink));
+            let title = if d.title.trim().is_empty() { tr("Chapter title").to_string() } else { d.title.trim().to_string() };
+            p.text(egui::pos2(label.center().x, label.top() + 32.0), egui::Align2::CENTER_CENTER, title.to_uppercase(), egui::FontId::monospace(12.0), hex(pk.ink));
+            if d.emblem && let Some(t) = tex.get(chapters::PACKS.iter().position(|x| x.id == pk.id).unwrap_or(0)) {
+                let r = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 110.0), vec2(64.0, 64.0));
+                p.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            }
         }
-        p.text(egui::pos2(rect.center().x, y + 8.0), egui::Align2::CENTER_CENTER, format!("{} {n}", d.label.trim()), egui::FontId::monospace(11.0), hex(pk.ink));
-        let title = if d.title.trim().is_empty() { tr("Chapter title").to_string() } else { d.title.trim().to_string() };
-        p.text(egui::pos2(rect.center().x, y + 32.0), egui::Align2::CENTER_CENTER, title.to_uppercase(), egui::FontId::proportional(17.0), hex(pk.ink));
+        if !d.full_page {
+            // The in-page opener: emblem, label and title.
+            let mut y = rect.top() + 12.0;
+            if d.emblem && let Some(t) = tex.get(chapters::PACKS.iter().position(|x| x.id == pk.id).unwrap_or(0)) {
+                let r = egui::Rect::from_center_size(egui::pos2(rect.center().x, y + 28.0), vec2(56.0, 56.0));
+                p.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                y += 64.0;
+            } else {
+                y += 30.0;
+            }
+            p.text(egui::pos2(rect.center().x, y + 8.0), egui::Align2::CENTER_CENTER, format!("{} {n}", d.label.trim()), egui::FontId::monospace(11.0), hex(pk.ink));
+            let title = if d.title.trim().is_empty() { tr("Chapter title").to_string() } else { d.title.trim().to_string() };
+            p.text(egui::pos2(rect.center().x, y + 32.0), egui::Align2::CENTER_CENTER, title.to_uppercase(), egui::FontId::proportional(17.0), hex(pk.ink));
+        }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if ui.button(format!("  {}  ", tr("Insert"))).clicked() {
@@ -209,7 +244,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
         cancel = true;
     }
     if ok {
-        let opts = ChapterOptions { title: d.title.clone(), label: d.label.clone(), odd_page: d.odd_page, emblem: d.emblem, drop_cap: d.drop_cap };
+        let opts = ChapterOptions { title: d.title.clone(), label: d.label.clone(), odd_page: d.odd_page, emblem: d.emblem, drop_cap: d.drop_cap, full_page: d.full_page };
         cmds.push(Cmd::InsertChapter(d.pack, opts));
     }
     if ok || cancel {
