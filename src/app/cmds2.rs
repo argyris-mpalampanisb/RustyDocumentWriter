@@ -34,6 +34,9 @@ fn read_only(cmd: &Cmd) -> bool {
             | Cmd::ToggleNav
             | Cmd::DarkPage
             | Cmd::WordCount
+            | Cmd::SpellIgnore(_)
+            | Cmd::SpellAdd(_)
+            | Cmd::RecheckDocument
             | Cmd::About
             | Cmd::SetView(_)
             | Cmd::MultiPage
@@ -158,12 +161,15 @@ impl App {
         self.spell_cache.clear();
     }
 
-    fn save_custom_dictionary(&self) {
+    /// Add to Dictionary: the word goes into the custom dictionary file (merged with what other
+    /// windows added meanwhile) and is accepted at once in every language.
+    fn add_custom_word(&mut self, word: String) {
+        self.speller.custom.insert(word.clone());
         if let Some(p) = custom_dic_path() {
-            let mut words: Vec<&String> = self.speller.custom.iter().collect();
-            words.sort();
-            let _ = std::fs::create_dir_all(p.parent().unwrap());
-            let _ = std::fs::write(p, words.into_iter().map(|w| format!("{w}\n")).collect::<String>());
+            match proofing::add_to_word_list(&p, &[word]) {
+                Ok(all) => self.speller.custom.extend(all),
+                Err(e) => self.dialog = Dialog::Message(tr("Spelling & Grammar").into(), super::tf("The word couldn't be added to the custom dictionary ({}): {}", &[&p.display().to_string(), &super::i18n::tr_msg(&e.to_string())])),
+            }
         }
     }
 
@@ -398,9 +404,19 @@ impl App {
                 }
             }
             Cmd::SpellAdd(word) => {
-                self.speller.custom.insert(word);
-                self.save_custom_dictionary();
+                self.add_custom_word(word);
                 self.spell_cache.clear();
+                if self.side == Some(Side::Editor) {
+                    self.next_issue();
+                }
+            }
+            Cmd::RecheckDocument => {
+                // Ignored words are checked again; the custom dictionary is read again (words
+                // added in other windows or copied in from another machine count at once).
+                self.speller.recheck();
+                self.speller.custom = load_custom_words();
+                self.spell_cache.clear();
+                self.editor_issue = None;
                 if self.side == Some(Side::Editor) {
                     self.next_issue();
                 }
@@ -597,5 +613,5 @@ pub fn custom_dic_path() -> Option<std::path::PathBuf> {
 }
 
 pub fn load_custom_words() -> std::collections::HashSet<String> {
-    custom_dic_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+    custom_dic_path().map(|p| proofing::read_word_list(&p)).unwrap_or_default()
 }

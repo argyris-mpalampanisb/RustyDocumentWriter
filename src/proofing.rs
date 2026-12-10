@@ -1,9 +1,9 @@
 //! Proofing: a Hunspell-compatible spell checker (affix rules, conditions, suggestions),
 //! a MyThes thesaurus reader, simple grammar checks and the accessibility checker.
 //!
-//! Dictionaries aren't bundled (their licences vary): they're found where Hunspell,
-//! LibreOffice or the system keep them, plus the user's own folder
-//! (`RustyDocumentWriter/dictionaries` next to the settings).
+//! Dictionaries are found where Hunspell, LibreOffice or the system keep them, plus the
+//! user's own folder (`RustyDocumentWriter/dictionaries` next to the settings); English (US)
+//! and Greek are also built in, so both are checked on any machine.
 
 use crate::document::Document;
 use crate::edit::{self, Pos};
@@ -114,10 +114,17 @@ pub fn available_languages() -> Vec<String> {
     v
 }
 
-/// Dictionaries built into the app, used when the system has none for the language:
-/// Greek (el_GR 0.9, elspell.gr; MPL-1.1 / GPL-2.0-or-later / LGPL-2.1-or-later, see
-/// assets/dictionaries/README_el_GR.txt), zipped .aff + .dic.
-const BUNDLED: &[(&str, &[u8])] = &[("el_GR", include_bytes!("../assets/dictionaries/el_GR.zip"))];
+/// Dictionaries built into the app, used when the system has none for the language
+/// (zipped .aff + .dic):
+/// - English (en_US, SCOWL 2026-02-25, wordlist.aspell.net; SCOWL + Kuenning BSD licences,
+///   see assets/dictionaries/README_en_US.txt); also used for en-GB, en-AU… when the system
+///   has no dictionary of their own.
+/// - Greek (el_GR 0.9, elspell.gr; MPL-1.1 / GPL-2.0-or-later / LGPL-2.1-or-later, see
+///   assets/dictionaries/README_el_GR.txt).
+const BUNDLED: &[(&str, &[u8])] = &[
+    ("en_US", include_bytes!("../assets/dictionaries/en_US.zip")),
+    ("el_GR", include_bytes!("../assets/dictionaries/el_GR.zip")),
+];
 
 /// The built-in dictionary for a language ("el", "el-GR", "el_CY"… all use el_GR).
 fn bundled_dictionary(lang: &str) -> Option<Dictionary> {
@@ -584,6 +591,54 @@ pub fn words(text: &str) -> Vec<(usize, usize, String)> {
     out
 }
 
+// ---------------------------------------------------------------------------
+// The user's custom dictionary: a plain word list, one word per line
+
+/// The words of a custom dictionary file: UTF-8 (ours, Hunspell personal dictionaries,
+/// LibreOffice exports) or UTF-16 with a byte order mark (Word's CUSTOM.DIC), so a list
+/// copied from another machine or program works as it is. Hunspell flags (`word/flags`)
+/// and `#` comments are dropped.
+pub fn parse_word_list(bytes: &[u8]) -> HashSet<String> {
+    let text = if let Some(b) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>())
+    } else if let Some(b) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect::<Vec<_>>())
+    } else {
+        String::from_utf8_lossy(bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)).into_owned()
+    };
+    text.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| l.split('/').next().unwrap_or(l).trim().to_string())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Reads a custom dictionary (empty if it doesn't exist yet).
+pub fn read_word_list(path: &std::path::Path) -> HashSet<String> {
+    std::fs::read(path).map(|b| parse_word_list(&b)).unwrap_or_default()
+}
+
+/// Adds words to a custom dictionary file and returns everything it now holds. The file is
+/// read again first, so words added meanwhile by another window are kept, and it's replaced
+/// in one step (written next to it, then renamed), so a crash never leaves half a list.
+/// Written as sorted UTF-8 lines with no flags: any Hunspell-based program can use it.
+pub fn add_to_word_list(path: &std::path::Path, words: &[String]) -> std::io::Result<HashSet<String>> {
+    let mut all = read_word_list(path);
+    all.extend(words.iter().map(|w| w.trim().to_string()).filter(|w| !w.is_empty() && !w.contains(['\n', '\r', '/'])));
+    let mut sorted: Vec<&String> = all.iter().collect();
+    sorted.sort();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("dic.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, sorted.into_iter().map(|w| format!("{w}\n")).collect::<String>())?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    Ok(all)
+}
+
 #[derive(Default)]
 pub struct Speller {
     dicts: HashMap<String, Option<std::sync::Arc<Dictionary>>>,
@@ -619,6 +674,14 @@ impl Speller {
             return if self.has_language("en-US") { "en-US".into() } else { "und".into() };
         }
         lang.to_string()
+    }
+
+    /// Recheck Document: words ignored with Ignore All are checked again, and languages that
+    /// had no dictionary are looked up again (one may have been installed meanwhile).
+    /// Dictionaries already loaded are kept (loading the large ones takes a moment).
+    pub fn recheck(&mut self) {
+        self.ignored.clear();
+        self.dicts.retain(|_, d| d.is_some());
     }
 
     pub fn has_language(&mut self, lang: &str) -> bool {
@@ -1073,6 +1136,46 @@ mod tests {
         assert!(bundled_dictionary("el_CY").is_some() && bundled_dictionary("de-DE").is_none());
         assert!(available_languages().contains(&"el_GR".to_string()));
         eprintln!("bundled el_GR loaded and checked in {:?}", t.elapsed());
+    }
+
+    #[test]
+    fn bundled_english_dictionary_works_without_the_system_one() {
+        let d = bundled_dictionary("en-US").expect("bundled en_US");
+        let bad: Vec<&str> = ["receive", "spelling", "Greece", "can't", "can’t", "Receive", "RECEIVE"].into_iter().filter(|w| !d.check(w)).collect();
+        assert!(bad.is_empty(), "{bad:?}");
+        assert!(!d.check("recieve") && !d.check("speling"));
+        assert!(d.suggest("recieve", 8).contains(&"receive".to_string()));
+        assert!(bundled_dictionary("en-GB").is_some() && bundled_dictionary("en").is_some());
+        assert!(available_languages().contains(&"en_US".to_string()));
+        let mut sp = Speller::default();
+        assert!(sp.has_language("en-US"), "the English dictionary must always be available (bundled)");
+    }
+
+    #[test]
+    fn custom_word_lists_are_portable() {
+        // Ours / Hunspell personal dictionaries (UTF-8, flags, comments).
+        let w = parse_word_list("\u{FEFF}# mine\nRustyDocumentWriter\nκαλημέρααα\nfoo/XY\n\n".as_bytes());
+        assert_eq!(w, ["RustyDocumentWriter", "καλημέρααα", "foo"].iter().map(|s| s.to_string()).collect());
+        // Word's CUSTOM.DIC (UTF-16 LE with BOM, CRLF).
+        let mut b = vec![0xFF, 0xFE];
+        b.extend("Ελλάδαα\r\negui\r\n".encode_utf16().flat_map(|u| u.to_le_bytes()));
+        assert_eq!(parse_word_list(&b), ["Ελλάδαα", "egui"].iter().map(|s| s.to_string()).collect());
+        // Adding keeps words another window added meanwhile, and the result reads back.
+        let dir = std::env::temp_dir().join(format!("rdw-custom-{}", std::process::id()));
+        let path = dir.join("custom.dic");
+        add_to_word_list(&path, &["egui".into()]).unwrap();
+        std::fs::write(&path, "egui\nkrilla\n").unwrap(); // the other window
+        let all = add_to_word_list(&path, &["Ελλάδαα".into(), "bad\nword".into()]).unwrap();
+        assert_eq!(all, read_word_list(&path));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "egui\nkrilla\nΕλλάδαα\n");
+        let _ = std::fs::remove_dir_all(&dir);
+        // A recheck forgets Ignore All but keeps the custom words.
+        let mut sp = Speller::default();
+        sp.custom.insert("krilla".into());
+        sp.ignored.insert("recieve".into());
+        assert!(sp.ok("recieve", "en-US"));
+        sp.recheck();
+        assert!(!sp.ok("recieve", "en-US") && sp.ok("krilla", "en-US"));
     }
 
     #[test]

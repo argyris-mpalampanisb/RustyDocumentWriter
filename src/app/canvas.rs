@@ -1219,8 +1219,12 @@ fn pane(app: &mut App, ui: &mut Ui, area: Rect, pane_id: usize, cmds: &mut Vec<C
                     }
                     app.ctx_issue = None;
                     if let Some(par) = edit::para(&app.doc, &pos) {
+                        // `word_at` includes the space after the word (as a double-click selects):
+                        // check, suggest for and add only the word itself.
                         let (s, e) = edit::word_at(par, pos.off);
                         let word: String = par.plain_text().chars().skip(s).take(e - s).collect();
+                        let e = e - (word.chars().count() - word.trim_end().chars().count());
+                        let word = word.trim_end().to_string();
                         let lang = app.caret_lang();
                         let lang = app.speller.lang_for(&word, &lang);
                         if !word.trim().is_empty() && !app.speller.ok(&word, &lang) {

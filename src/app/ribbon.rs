@@ -1846,6 +1846,9 @@ fn review(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             if small(ui, Icon::WordCount, "Word Count", false, true).clicked() {
                 cmds.push(Cmd::WordCount);
             }
+            if small(ui, Icon::Update, "Recheck Document", false, true).on_hover_text(tr("Check the whole document again: words ignored with Ignore All are marked again, and the custom dictionary is reloaded")).clicked() {
+                cmds.push(Cmd::RecheckDocument);
+            }
         });
     });
     group(ui, "Speech", |ui| {

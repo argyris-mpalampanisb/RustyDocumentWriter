@@ -123,7 +123,7 @@ pub fn show(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         }
         Page::Theme => theme_page(app, &mut cui),
         Page::Print => super::print_ui::page(app, &mut cui, cmds),
-        Page::Options => options_page(app, &mut cui),
+        Page::Options => options_page(app, &mut cui, cmds),
         Page::Info => {
             cui.label(egui::RichText::new(tr("Info")).size(26.0).color(pal().text));
             cui.add_space(12.0);
@@ -326,7 +326,7 @@ fn accent_chip(ui: &mut Ui, color: Color32, selected: bool, tip: &str) -> bool {
 }
 
 /// File ▸ Options: appearance, ribbon and status bar, editing.
-fn options_page(app: &mut App, ui: &mut Ui) {
+fn options_page(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     ui.label(egui::RichText::new(tr("Options")).size(26.0).color(pal().text));
     ui.label(egui::RichText::new(tr("Changes apply right away and are remembered.")).color(pal().text_dim));
     let mut s = app.settings.clone();
@@ -472,6 +472,14 @@ fn options_page(app: &mut App, ui: &mut Ui) {
         ui.checkbox(&mut s.check_grammar, tr("Check grammar with spelling"));
         let langs = rusty_document_writer::proofing::available_languages();
         ui.label(egui::RichText::new(if langs.is_empty() { tr("No spelling dictionaries were found. Install Hunspell dictionaries (or LibreOffice) to check spelling.").to_string() } else { tf("Spelling dictionaries: {}", &[&langs.join(", ")]) }).small().color(pal().text_dim));
+        ui.label(egui::RichText::new(tr("English (United States) and Greek are built in, so they work on every computer. Hunspell dictionaries you put in the dictionaries folder (or install on the system) are used first.")).small().color(pal().text_dim));
+        if let Some(p) = super::cmds2::custom_dic_path() {
+            ui.label(egui::RichText::new(tf("Custom dictionary (words you add, one per line; copy it to take them to another computer): {}", &[&p.display().to_string()])).small().color(pal().text_dim));
+        }
+        ui.add_space(4.0);
+        if ui.button(tr("Recheck Document")).on_hover_text(tr("Check the whole document again: words ignored with Ignore All are marked again, and the custom dictionary is reloaded")).clicked() {
+            cmds.push(Cmd::RecheckDocument);
+        }
 
         ui.add_space(18.0);
         if ui.button(tr("Restore all defaults")).clicked() {

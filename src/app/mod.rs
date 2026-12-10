@@ -283,6 +283,7 @@ pub enum Cmd {
     SpellChange(String, bool),
     SpellIgnore(bool),
     SpellAdd(String),
+    RecheckDocument,
     Thesaurus,
     ReplaceWord(String),
     ReadAloud,
@@ -794,6 +795,7 @@ impl App {
             self.redo.push(cur);
             self.restore(s);
             self.last_edit = None;
+            self.spell_cache.clear();
         }
     }
 
@@ -803,6 +805,7 @@ impl App {
             self.undo.push(cur);
             self.restore(s);
             self.last_edit = None;
+            self.spell_cache.clear();
         }
     }
 
@@ -1091,6 +1094,11 @@ impl App {
         self.recovered_from = None;
         self.inspect = None;
         self.welcome = None;
+        // A newly opened document is checked from scratch: Ignore All applies to one document
+        // (as in Word), and no squiggles are carried over from the previous one.
+        self.speller.recheck();
+        self.spell_cache.clear();
+        self.editor_issue = None;
     }
 
     fn push_recent(&mut self, p: &Path) {
