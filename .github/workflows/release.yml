@@ -1,6 +1,9 @@
 # Builds portable RustyDocumentWriter executables for Windows, macOS and Linux on
-# x86_64 and ARM64 (Linux also as an AppImage). Run it manually (Actions → Release → Run workflow) or push a
-# tag like `v0.1.0` to also publish a GitHub Release with the archives.
+# x86_64 and ARM64 (Linux also as an AppImage).
+# - Tag push (`vX.Y.Z`): builds macOS only and publishes it to the release; Linux and Windows are
+#   built and uploaded from the developer's PC with tools/release/release.sh (no waiting on runners).
+# - Manual run: builds everything (a test run); run it on a tag (`gh workflow run release.yml
+#   --ref vX.Y.Z`) to build AND publish every platform here, the fallback when the PC can't.
 name: Release
 
 on:
@@ -17,6 +20,7 @@ env:
 jobs:
   windows:
     name: Windows ${{ matrix.arch }}
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -86,6 +90,7 @@ jobs:
 
   linux:
     name: Linux ${{ matrix.arch }}
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -154,7 +159,8 @@ jobs:
 
   publish:
     name: Publish release
-    if: startsWith(github.ref, 'refs/tags/v')
+    # Skipped Linux/Windows jobs (tag push) don't block it; a failed or cancelled one does.
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.macos.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
     needs: [windows, macos, linux]
     runs-on: ubuntu-latest
     steps:
