@@ -65,10 +65,12 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             language: "system".into(),
-            theme: "Black".into(),
+            // Night Owl by default (the owner's choice, 2026-12-13); Word's classic Black is
+            // one click away under View ▸ App Theme / File ▸ Options.
+            theme: "Night Owl".into(),
             follow_system: false,
             light_theme: "White".into(),
-            dark_theme: "Black".into(),
+            dark_theme: "Night Owl".into(),
             accent: None,
             ui_scale: 1.0,
             ribbon_collapsed: false,
@@ -288,12 +290,21 @@ mod tests {
     }
 
     #[test]
+    fn night_owl_is_the_default_and_black_is_still_there() {
+        let s = Settings::default();
+        assert_eq!(s.effective_theme(None), theme::find("Night Owl").unwrap());
+        assert!(theme::find("Black").is_some());
+        // A saved choice still wins over the default.
+        assert_eq!(Settings::from_text("theme = Black\n").effective_theme(None), theme::find("Black").unwrap());
+    }
+
+    #[test]
     fn follows_the_system() {
         let mut s = Settings { follow_system: true, ..Settings::default() };
         s.choose_theme(theme::find("Solarized Light").unwrap());
         assert_eq!(s.light_theme, "Solarized Light");
-        assert_eq!(s.dark_theme, "Black");
+        assert_eq!(s.dark_theme, "Night Owl");
         assert_eq!(s.effective_theme(Some(false)), theme::find("Solarized Light").unwrap());
-        assert_eq!(s.effective_theme(Some(true)), theme::find("Black").unwrap());
+        assert_eq!(s.effective_theme(Some(true)), theme::find("Night Owl").unwrap());
     }
 }

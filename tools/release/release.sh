@@ -34,6 +34,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT"
 
+ARGS=("$@")
 MODE=${1:-}
 shift || true
 CHECK_ONLY=0 SMOKE=1 YES=0 DIRTY=0 ONLY=""
@@ -53,6 +54,18 @@ case "$MODE" in
     build|publish|all) ;;
     *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
+
+# Never max out the PC (the owner's #1 rule): builds run in a capped user scope (12 GB RAM,
+# 8 CPUs' worth, low CPU and disk priority) with at most 8 compile jobs. The whole script is
+# re-run inside the scope so cargo, zig, mksquashfs, Wine and Podman are all covered.
+# --expand-environment=no: systemd-run would otherwise expand any $VAR in the arguments.
+export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8}
+if [ "$MODE" != publish ] && [ -z "${RDW_RELEASE_CAPPED:-}" ] && [ $CHECK_ONLY = 0 ] \
+    && command -v systemd-run >/dev/null 2>&1; then
+    export RDW_RELEASE_CAPPED=1
+    exec systemd-run --user --scope --quiet --expand-environment=no \
+        -p MemoryMax=12G -p CPUQuota=800% -- nice -n 10 ionice -c 3 "$0" "${ARGS[@]}"
+fi
 
 # Pinned like release.yml: AppImage type2-runtime 20251108 (SHA-256 as GitHub publishes them),
 # and the Ubuntu 22.04 image (multi-arch index) the smoke tests run in = the oldest glibc we support.
@@ -184,7 +197,7 @@ appimage() { # $1 = x64|arm64, $2 = triple. Same AppDir as release.yml; an AppIm
     out=$OUT/RustyDocumentWriter-$VERSION-$a.AppImage
     local fs
     fs=$(mktemp -u).squashfs
-    mksquashfs "$app" "$fs" -root-owned -noappend -no-xattrs -comp zstd -b 1M -quiet -no-progress >/dev/null
+    mksquashfs "$app" "$fs" -root-owned -noappend -no-xattrs -comp zstd -b 1M -processors 8 -quiet -no-progress >/dev/null
     cat "$rt" "$fs" > "$out"
     chmod 755 "$out"
     rm -rf "$(dirname "$app")" "$fs"
