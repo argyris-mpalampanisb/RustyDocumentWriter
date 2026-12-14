@@ -19,6 +19,7 @@ mod inspect_ui;
 mod recovery;
 mod places;
 mod chapters_ui;
+mod brush_ui;
 pub mod i18n;
 pub mod settings;
 
@@ -145,6 +146,12 @@ pub enum Cmd {
     PageNumberStart(Option<i32>),
     RemovePageNumbers,
     ApplyPageStyle(&'static str),
+    /// Design ▸ Styling Brush on or off.
+    ToggleBrush,
+    /// A finished brush stroke on a page (page coordinates, points).
+    BrushStroke { page: usize, erase: bool, pts: Vec<(f32, f32)>, size: f32 },
+    LayerEffect { page: usize, layer: usize, effect: Option<&'static str> },
+    RemoveLayer { page: usize, layer: usize },
     RemovePageStyle,
     Margins(f32, f32, f32, f32),
     Orientation(bool),
@@ -520,6 +527,10 @@ pub struct App {
     pub chapter_tiles: Option<Vec<egui::TextureHandle>>,
     /// Design ▸ Page Style thumbnails (None for styles without a texture).
     pub page_style_tiles: Option<Vec<Option<egui::TextureHandle>>>,
+    /// Design ▸ Styling Brush, while it is the tool in use (None = the pointer).
+    pub brush: Option<brush_ui::BrushTool>,
+    /// Highlights of the painted areas, per page.
+    pub overlay_cache: brush_ui::OverlayCache,
     pub chapter_dlg: Option<chapters_ui::ChapterDlg>,
 }
 
@@ -648,6 +659,8 @@ impl App {
             chapter_opts: Default::default(),
             chapter_tiles: None,
             page_style_tiles: None,
+            brush: None,
+            overlay_cache: Default::default(),
             chapter_dlg: None,
         };
         app.settings.apply(&cc.egui_ctx);
@@ -700,6 +713,23 @@ impl App {
         let preview = if self.mail.preview { self.mail.preview_doc(&self.doc) } else { None };
         // Reuses what the edit didn't change from the previous layout (see layout::reuse).
         self.layout = Some(layout::layout_document_reusing(preview.as_ref().unwrap_or(&self.doc), &self.fonts, &opts, self.layout.take()));
+        // Painted page art stays on its page: move its anchors where the text moved, then lay out again.
+        if preview.is_none()
+            && let Some(l) = self.layout.as_ref()
+        {
+            let shifts = self.doc.sync_paint(l);
+            if !shifts.is_empty() {
+                for sh in &shifts {
+                    for pos in [&mut self.caret, &mut self.anchor] {
+                        if pos.story == layout::Story::Body && pos.path == sh.path && (pos.off > sh.off || (sh.delta > 0 && pos.off == sh.off)) {
+                            pos.off = (pos.off as isize + sh.delta).max(0) as usize;
+                        }
+                    }
+                }
+                self.doc_gen += 1;
+                self.layout = Some(layout::layout_document_reusing(&self.doc, &self.fonts, &opts, self.layout.take()));
+            }
+        }
         self.geom = geom;
         self.layout_dirty = false;
         self.layout_version += 1;
@@ -1557,6 +1587,51 @@ impl App {
                     self.invalidate();
                 }
             }
+            Cmd::ToggleBrush => {
+                self.brush = match self.brush {
+                    Some(_) => None,
+                    None => Some(brush_ui::BrushTool::new(self.locate(&self.caret).map(|(p, _)| p).unwrap_or(0))),
+                };
+            }
+            Cmd::BrushStroke { page, erase, pts, size } => {
+                if let Some(pb) = brush_ui::page_box(self, page) {
+                    self.checkpoint("paint");
+                    let stroke = rusty_document_writer::paint::Stroke { erase, r: size, pts };
+                    if erase {
+                        self.doc.erase_stroke(page, stroke, &pb);
+                    } else {
+                        let target = self.brush.as_ref().and_then(|b| b.layer.filter(|_| b.page == page));
+                        let k = self.doc.paint_stroke(page, target, stroke, &pb);
+                        // Keep painting into the layer just made only when a layer was chosen.
+                        if let Some(b) = self.brush.as_mut()
+                            && b.layer.is_some()
+                        {
+                            b.layer = Some(k);
+                        }
+                    }
+                    if let Some(b) = self.brush.as_mut() {
+                        b.page = page;
+                    }
+                    self.invalidate();
+                }
+            }
+            Cmd::LayerEffect { page, layer, effect } => {
+                if let Some(pb) = brush_ui::page_box(self, page) {
+                    self.checkpoint("paint");
+                    self.doc.set_layer_effect(page, layer, effect, &pb);
+                    self.invalidate();
+                }
+            }
+            Cmd::RemoveLayer { page, layer } => {
+                if let Some(pb) = brush_ui::page_box(self, page) {
+                    self.checkpoint("paint");
+                    self.doc.remove_layer(page, layer, &pb);
+                    if let Some(b) = self.brush.as_mut() {
+                        b.layer = None;
+                    }
+                    self.invalidate();
+                }
+            }
             Cmd::RemovePageStyle => {
                 self.checkpoint("design");
                 self.doc.remove_page_style();
@@ -1920,6 +1995,7 @@ impl eframe::App for App {
                 canvas::document_area(self, ui, &mut cmds);
             }
         });
+        brush_ui::panel(self, &ctx, &mut cmds);
         ribbon::resize_edges(&ctx);
         self.other_windows(&ctx, &title, &mut cmds);
         // Free page pictures no view used this frame.

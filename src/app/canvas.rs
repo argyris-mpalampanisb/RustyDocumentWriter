@@ -272,7 +272,8 @@ fn obj_at(app: &App, pl: &Placed, origin: egui::Pos2, p: egui::Pos2) -> Option<(
     let sr = rects[pi].translate(origin.to_vec2());
     let kk = k(app);
     let (x, y) = ((p.x - sr.left()) / kk, (p.y - sr.top()) / kk);
-    layout.pages[pi].objects.iter().rev().find(|o| x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h).map(|o| (pi, o.clone()))
+    // Painted page art is the brush's: the pointer never picks it.
+    layout.pages[pi].objects.iter().rev().find(|o| x >= o.x && x <= o.x + o.w && y >= o.y && y <= o.y + o.h && !app.doc.is_paint_at(&o.path, o.off)).map(|o| (pi, o.clone()))
 }
 
 /// Screen positions of the selected object's handles (8 sizing handles clockwise from the
@@ -825,6 +826,8 @@ fn pane(app: &mut App, ui: &mut Ui, area: Rect, pane_id: usize, cmds: &mut Vec<C
                 x += 5.0;
             }
         }
+        // Styling Brush: the painted areas' highlights.
+        super::brush_ui::draw_overlays(app, &ctx, &painter, &rects, origin, viewport.translate(vec2(0.0, 0.0)), kk);
         // View ▸ Gridlines: the drawing grid over the text area.
         if app.gridlines && matches!(app.view, super::views::ViewMode::Print | super::views::ViewMode::Draft) {
             gridlines(app, &painter, &pl, origin, viewport, kk);
@@ -986,6 +989,11 @@ fn pane(app: &mut App, ui: &mut Ui, area: Rect, pane_id: usize, cmds: &mut Vec<C
             let sr = rects.get(pi)?.translate(origin.to_vec2());
             obj_handles(sr, kk, (x, y, w, h)).into_iter().find(|(_, q)| q.distance(hp) <= 7.0).map(|(m, _)| m)
         });
+        // The Styling Brush takes the pointer over.
+        if app.brush.is_some() {
+            super::brush_ui::canvas_input(app, &ctx, &resp, &rects, origin, kk, &painter, cmds);
+            return;
+        }
         let hover_obj = ctx.pointer_hover_pos().filter(|_| resp.hovered()).and_then(|hp| obj_at(app, &pl, origin, hp));
         if resp.hovered() {
             ctx.set_cursor_icon(match hover_handle {

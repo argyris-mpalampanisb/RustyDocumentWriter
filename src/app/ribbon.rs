@@ -1603,6 +1603,16 @@ fn design(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         let r = big(ui, Icon::Themes, "Page\nStyle", true, true);
         super::design_ui::page_style_menu(app, &r, cmds);
     });
+    group(ui, "Styling Brush", |ui| {
+        let on = app.brush.is_some();
+        let r = big(ui, Icon::FormatPainter, "Styling\nBrush", false, true);
+        if on {
+            ui.painter().rect_stroke(r.rect.shrink(1.0), 4.0, egui::Stroke::new(1.5, pal().accent), egui::StrokeKind::Inside);
+        }
+        if r.on_hover_text(tr("Paint areas of a page, then give each one an effect")).clicked() {
+            cmds.push(Cmd::ToggleBrush);
+        }
+    });
     group(ui, "Chapters", |ui| {
         let r = big(ui, Icon::Themes, "Chapter\nTheme", true, true);
         super::chapters_ui::theme_menu(app, &r, cmds);

@@ -2204,8 +2204,8 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
     let (bt, bb) = border_extra(&pp0);
 
     // Measure with floats/exclusions on the current page.
-    let col_x = flow.col_x();
-    let col_w = flow.col_w();
+    let mut col_x = flow.col_x();
+    let mut col_w = flow.col_w();
     let pn = PageNums { page: flow.page_number, total: 0, sect_total: 0, fmt: flow.sect.pg_num_fmt.clone(), refs: Default::default() };
     *ctx.page_nums.borrow_mut() = Some(pn.clone());
     if let Some(dc) = drop.as_ref().filter(|d| !d.margin) {
@@ -2223,6 +2223,21 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
         let y0 = flow.y + gap + bt;
         measure(ctx, p, &story, col_w, None, &mut flow.counters, Some(&pn), gp, |yr, h, min_w| limits_for(&excl, col_x, col_w, y0 + yr, h, min_w))
     };
+    // A paragraph whose first lines won't fit here goes to the next page, and its floats go with
+    // it: place them only once the paragraph's page is known (as Word does).
+    if !m.floats.is_empty() && !flow.at_top && !m.lines.is_empty() {
+        let first = if m.pp.widow_control && m.lines.len() > 1 { 2 } else { 1 };
+        let need: f32 = gap + bt + m.lines.iter().take(first).map(|l| l.height + l.y_skip).sum::<f32>();
+        if need > flow.avail() + 0.01 {
+            flow.next_column(true);
+            gap = 0.0;
+            flow.counters = counters_snapshot.clone();
+            let excl = flow.exclusions.clone();
+            (col_x, col_w) = (flow.col_x(), flow.col_w());
+            let y0 = flow.y + bt;
+            m = measure(ctx, p, &story, col_w, None, &mut flow.counters, Some(&pn), gp, |yr, h, min_w| limits_for(&excl, col_x, col_w, y0 + yr, h, min_w));
+        }
+    }
     // Position floats anchored here, then re-measure if they introduce exclusions.
     if !m.floats.is_empty() {
         let para_top = flow.y + gap;
