@@ -708,6 +708,8 @@ pub const COLOR_SCHEMES: &[ColorScheme] = &[
     ColorScheme { name: "Citrus", colors: ["000000", "FFFFFF", "2F3A12", "F7F9E8", "9CB21C", "F2C14E", "F78154", "4D9078", "5FAD56", "B4436C", "4D9078", "B4436C"] },
     ColorScheme { name: "Lavender", colors: ["000000", "FFFFFF", "2D2A4A", "F1EEF8", "7E57C2", "9575CD", "5C6BC0", "BA68C8", "4527A0", "B39DDB", "5C6BC0", "8E24AA"] },
     ColorScheme { name: "Marine", colors: ["000000", "FFFFFF", "102A43", "F0F4F8", "0B7285", "1098AD", "364FC7", "F08C00", "2B8A3E", "C2255C", "1971C2", "862E9C"] },
+    ColorScheme { name: "Night Owl", colors: ["000000", "FFFFFF", "011627", "D6DEEB", "82AAFF", "C792EA", "7FDBCA", "ECC48D", "F78C6C", "ADDB67", "82AAFF", "C792EA"] },
+    ColorScheme { name: "Blueprint", colors: ["000000", "FFFFFF", "0F2F57", "E6F0FA", "E8F4FF", "FFD166", "B5E48C", "F4A6A6", "C3B1E1", "FFFFFF", "BDE0FE", "FFD6A5"] },
     ColorScheme { name: "Paper", colors: ["000000", "FFFFFF", "444D26", "FEFAC9", "A5B592", "F3A447", "E7BC29", "D092A7", "9C85C0", "809EC2", "8E58B6", "7F6F6F"] },
 ];
 
@@ -820,7 +822,33 @@ impl Document {
         (name("clrScheme"), name("fontScheme"), name("fmtScheme"))
     }
 
+    /// Bring the RGB values cached next to theme colours in the styles (`w:color/@w:val` beside
+    /// `w:themeColor`) up to date with the theme, as Word does when it saves: other programs
+    /// (LibreOffice) read only the cached value.
+    pub fn refresh_theme_color_cache(&mut self) {
+        fn walk(e: &mut Element, tc: &crate::props::ThemeCtx) {
+            if e.name == "w:color" && e.attr("w:themeColor").is_some()
+                && let Some(Some(c)) = tc.color_of(e, "w:val", "w:themeColor", "w:themeTint", "w:themeShade")
+            {
+                e.set_attr("w:val", c.to_hex());
+            }
+            for n in e.children.iter_mut() {
+                if let Node::Element(c) = n {
+                    walk(c, tc);
+                }
+            }
+        }
+        let mut root = self.aux_root(opc::REL_STYLES);
+        walk(&mut root, &self.theme_ctx());
+        self.set_aux_root(opc::REL_STYLES, &root);
+    }
+
     pub fn apply_color_scheme(&mut self, i: usize) {
+        self.apply_color_scheme_only(i);
+        self.refresh_theme_color_cache();
+    }
+
+    fn apply_color_scheme_only(&mut self, i: usize) {
         let Some(cs) = COLOR_SCHEMES.get(i) else { return };
         self.edit_theme(|root| {
             let Some(scheme) = find_local_mut(root, "clrScheme") else { return };

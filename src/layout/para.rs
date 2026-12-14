@@ -17,9 +17,12 @@ pub struct RStyle {
     pub raise: f32,
 }
 
+#[derive(Clone)]
 pub struct PageNums {
     pub page: i32,
     pub total: i32,
+    /// Pages in this page's section (SECTIONPAGES); 0 = not known yet.
+    pub sect_total: i32,
     pub fmt: String,
     /// STYLEREF results for this page: lower-case style name or id → (first, last) text of a
     /// paragraph in that style on the page (or the last one before it).
@@ -259,6 +262,70 @@ struct FieldState {
     stack: Vec<(String, bool)>, // (instr, in_result)
 }
 
+/// A number field's result (PAGE, NUMPAGES…) with its switches applied: `\* roman`, `\* ROMAN`,
+/// `\* alphabetic`, `\* Arabic`, `\* ArabicDash`, `\* Ordinal`, `\* CardText`, `\* OrdText`, `\* Hex`,
+/// the case switches (`Upper`, `Lower`, `Caps`, `FirstCap`) and a numeric picture (`\# "00"`).
+/// Without a format switch the number uses `default_fmt` (the section's page-number format).
+pub fn field_number(n: i32, instr: &str, default_fmt: &str) -> String {
+    use crate::props::format_number;
+    let toks: Vec<&str> = instr.split_whitespace().collect();
+    let mut text: Option<String> = None;
+    let mut case: Option<String> = None;
+    for w in toks.windows(2) {
+        if w[0] != "\\*" {
+            continue;
+        }
+        let sw = w[1].trim_matches('"');
+        let lower = sw.chars().all(|c| !c.is_uppercase());
+        let t = match sw.to_ascii_lowercase().as_str() {
+            "arabic" => format_number(n, "decimal"),
+            "arabicdash" => format_number(n, "numberInDash"),
+            "roman" => format_number(n, if lower { "lowerRoman" } else { "upperRoman" }),
+            "alphabetic" => format_number(n, if lower { "lowerLetter" } else { "upperLetter" }),
+            "ordinal" => format_number(n, "ordinal"),
+            "cardtext" => format_number(n, "cardinalText").to_lowercase(),
+            "ordtext" => format_number(n, "ordinalText").to_lowercase(),
+            "hex" => format!("{n:X}"),
+            "upper" | "lower" | "caps" | "firstcap" => {
+                case = Some(sw.to_ascii_lowercase());
+                continue;
+            }
+            _ => continue,
+        };
+        text = Some(t);
+    }
+    let mut out = match (text, crate::references::field_switch(instr, "\\#")) {
+        (Some(t), _) => t,
+        (None, Some(pic)) => {
+            // Digits placeholders: 0 = always shown (zero padded), # = shown when needed.
+            match (pic.find(['0', '#']), pic.rfind(['0', '#'])) {
+                (Some(a), Some(b)) => {
+                    let zeros = pic[a..=b].chars().filter(|c| *c == '0').count();
+                    format!("{}{:0zeros$}{}", &pic[..a], n, &pic[b + 1..])
+                }
+                _ => pic,
+            }
+        }
+        (None, None) => format_number(n, default_fmt),
+    };
+    match case.as_deref() {
+        Some("upper") => out = out.to_uppercase(),
+        Some("lower") => out = out.to_lowercase(),
+        Some("caps") => {
+            out = out.split(' ').map(|w| {
+                let mut c = w.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            }).collect::<Vec<_>>().join(" ")
+        }
+        Some("firstcap") => {
+            let mut c = out.chars();
+            out = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+        }
+        _ => {}
+    }
+    out
+}
+
 pub fn build_atoms(
     ctx: &Ctx,
     p: &Paragraph,
@@ -287,8 +354,9 @@ pub fn build_atoms(
         let kw = instr.split_whitespace().next().unwrap_or("").to_ascii_uppercase();
         let pn = pn?;
         match kw.as_str() {
-            "PAGE" => Some(crate::props::format_number(pn.page, &pn.fmt)),
-            "NUMPAGES" | "SECTIONPAGES" if pn.total > 0 => Some(pn.total.to_string()),
+            "PAGE" => Some(field_number(pn.page, instr, &pn.fmt)),
+            "NUMPAGES" if pn.total > 0 => Some(field_number(pn.total, instr, "decimal")),
+            "SECTIONPAGES" if pn.sect_total > 0 => Some(field_number(pn.sect_total, instr, "decimal")),
             "STYLEREF" => {
                 let (first, last) = pn.refs.get(&crate::references::field_arg(instr).to_lowercase())?;
                 Some(if instr.contains("\\l") { last.clone() } else { first.clone() })
@@ -1290,7 +1358,7 @@ pub fn emit_line(
     let top = top + line.y_skip;
     let base = top + line.baseline;
     let atoms = &m.atoms[line.start..line.end];
-    let para_bg = m.pp.shading.or(bg);
+    let para_bg = m.pp.shading.or(bg).or(ctx.page_bg);
     // Change bar in the left margin for lines with tracked changes.
     if matches!(ctx.opts.markup, super::Markup::Simple | super::Markup::All) && *story == Story::Body && atoms.iter().any(|a| a.rev) {
         let c = if ctx.opts.markup == super::Markup::Simple { Color(0xC0, 0x00, 0x00) } else { Color(0x80, 0x80, 0x80) };
@@ -1708,7 +1776,8 @@ pub fn emit_obj(ctx: &Ctx, obj: &DrawingObj, x: f32, y: f32, items: &mut Vec<Ite
                 // extent onto the box, so the box's width doesn't matter here.
                 let warped = super::warp::supported(warp);
                 let lay_w = if warped { inner_w.max(100_000.0) } else { inner_w };
-                let mut fr = layout_blocks(ctx, text, lay_w, &Story::Body, &[usize::MAX], None, &mut counters, None);
+                let pn = ctx.page_nums.borrow().clone();
+                let mut fr = layout_blocks(ctx, text, lay_w, &Story::Body, &[usize::MAX], None, &mut counters, pn.as_ref());
                 let inner_h = obj.h - insets[1] - insets[3];
                 let dy = match v_anchor.as_str() {
                     "ctr" => (inner_h - fr.height) / 2.0,
@@ -1837,6 +1906,26 @@ fn border_extra(pp: &ParaProps) -> (f32, f32) {
 
 #[allow(clippy::too_many_arguments)]
 pub fn layout_blocks(
+    ctx: &Ctx,
+    blocks: &[Block],
+    width: f32,
+    story: &Story,
+    path_prefix: &[usize],
+    tctx: Option<&TableCtx>,
+    counters: &mut ListCounters,
+    pn: Option<&PageNums>,
+) -> Frag {
+    // Text boxes laid out on the way (emit_obj) read the page's numbers from here.
+    let saved = pn.map(|p| ctx.page_nums.replace(Some(p.clone())));
+    let fr = layout_blocks_inner(ctx, blocks, width, story, path_prefix, tctx, counters, pn);
+    if let Some(old) = saved {
+        *ctx.page_nums.borrow_mut() = old;
+    }
+    fr
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_blocks_inner(
     ctx: &Ctx,
     blocks: &[Block],
     width: f32,
@@ -2117,7 +2206,8 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
     // Measure with floats/exclusions on the current page.
     let col_x = flow.col_x();
     let col_w = flow.col_w();
-    let pn = PageNums { page: flow.page_number, total: 0, fmt: flow.sect.pg_num_fmt.clone(), refs: Default::default() };
+    let pn = PageNums { page: flow.page_number, total: 0, sect_total: 0, fmt: flow.sect.pg_num_fmt.clone(), refs: Default::default() };
+    *ctx.page_nums.borrow_mut() = Some(pn.clone());
     if let Some(dc) = drop.as_ref().filter(|d| !d.margin) {
         // Text wraps around the cap for its first `lines` lines.
         let mut c = flow.counters.clone();

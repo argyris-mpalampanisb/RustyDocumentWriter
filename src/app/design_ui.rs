@@ -201,6 +201,97 @@ fn watermark_tile(ui: &mut Ui, text: &str, diagonal: bool, caption: &str) -> boo
     r.clicked()
 }
 
+/// Page Style thumbnails (each style's texture, shrunk), made on first use.
+fn page_style_tiles(app: &mut App, ctx: &egui::Context) -> Vec<Option<egui::TextureHandle>> {
+    use rusty_document_writer::pagestyle::{self, PageBox};
+    if app.page_style_tiles.is_none() {
+        let page = PageBox { w: 612.0, h: 792.0, margins: (72.0, 72.0, 72.0, 72.0) };
+        let v = pagestyle::STYLES
+            .iter()
+            .map(|ps| {
+                let (bytes, _) = pagestyle::texture_image(ps.texture, &page, ps.paper)?;
+                let img = image::load_from_memory(&bytes).ok()?;
+                let rgba = image::imageops::resize(&img.to_rgba8(), 170, 220, image::imageops::FilterType::Triangle);
+                let ci = egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], &rgba);
+                Some(ctx.load_texture(format!("pagestyle-{}", ps.id), ci, egui::TextureOptions::LINEAR))
+            })
+            .collect();
+        app.page_style_tiles = Some(v);
+    }
+    app.page_style_tiles.clone().unwrap_or_default()
+}
+
+fn hex_color(h: &str) -> Color32 {
+    let c = u32::from_str_radix(h, 16).unwrap_or(0xFFFFFF);
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
+/// Design ▸ Page Style: the gallery of whole page looks.
+pub fn page_style_menu(app: &mut App, r: &egui::Response, cmds: &mut Vec<Cmd>) {
+    use rusty_document_writer::pagestyle;
+    let open = egui::Popup::is_id_open(&r.ctx, egui::Popup::default_response_id(r)) || r.clicked();
+    let tex = if open { page_style_tiles(app, &r.ctx) } else { Vec::new() };
+    let current = app.doc.page_style().map(|p| p.id);
+    egui::Popup::from_toggle_button_response(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        ui.label(egui::RichText::new(tr("Page Styles")).small().strong().color(pal().text_dim));
+        let (tw, th) = (92.0, 119.0);
+        for row in pagestyle::STYLES.iter().enumerate().collect::<Vec<_>>().chunks(3) {
+            ui.horizontal(|ui| {
+                for (i, ps) in row {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(tw + 16.0, th + 34.0), Sense::click());
+                    let p = ui.painter();
+                    if resp.hovered() || current == Some(ps.id) {
+                        p.rect_filled(rect, 3.0, if current == Some(ps.id) { pal().checked } else { pal().hover });
+                    }
+                    let page = Rect::from_min_size(rect.min + vec2(8.0, 6.0), vec2(tw, th));
+                    p.rect_filled(page, 1.0, hex_color(ps.paper));
+                    if let Some(Some(t)) = tex.get(*i) {
+                        p.image(t.id(), page, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    p.rect_stroke(page, 1.0, Stroke::new(1.0, Color32::from_gray(0x80)), StrokeKind::Outside);
+                    let k = tw / 612.0;
+                    if let Some((val, sz, color, space)) = ps.border {
+                        let r = page.shrink(space as f32 * k);
+                        let w = (sz as f32 / 8.0 * k * 1.6).max(0.8);
+                        p.rect_stroke(r, 0.0, Stroke::new(w, hex_color(color)), StrokeKind::Middle);
+                        if val != "single" {
+                            p.rect_stroke(r.shrink(w + 1.2), 0.0, Stroke::new(0.7, hex_color(color)), StrokeKind::Middle);
+                        }
+                    }
+                    // Text hints: a heading and body lines, light on dark pages.
+                    let dark = hex_color(ps.paper).r() as u32 + hex_color(ps.paper).g() as u32 + hex_color(ps.paper).b() as u32 <= 3 * 90;
+                    let ink = ps.ink.map(hex_color).unwrap_or(Color32::from_gray(0x50));
+                    let head = if dark { Color32::from_rgb(0xA8, 0xC4, 0xFF) } else { Color32::from_rgb(0x15, 0x60, 0x82) };
+                    let (x0, x1) = (page.left() + 72.0 * k, page.right() - 72.0 * k);
+                    let mut y = page.top() + 80.0 * k;
+                    p.hline(x0..=(x0 + (x1 - x0) * 0.55), y, Stroke::new(2.2, head));
+                    y += 7.0;
+                    for j in 0..6 {
+                        let w = if j % 3 == 2 { 0.6 } else { 1.0 };
+                        p.hline(x0..=(x0 + (x1 - x0) * w), y, Stroke::new(1.0, ink.gamma_multiply(if dark { 0.9 } else { 0.7 })));
+                        y += 4.5;
+                    }
+                    if let Some((_, accent)) = ps.number {
+                        let c = hex_color(accent);
+                        p.rect_filled(Rect::from_center_size(pos2(x1 - 4.0, page.bottom() - 40.0 * k), vec2(7.0, 4.0)), 1.0, c);
+                    }
+                    let label = p.layout(tr(ps.name).to_string(), ui_font(11.0), pal().text, tw + 12.0);
+                    p.galley(pos2(rect.center().x - label.size().x / 2.0, page.bottom() + 5.0), label, pal().text);
+                    if resp.clicked() {
+                        cmds.push(Cmd::ApplyPageStyle(ps.id));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        ui.separator();
+        if ui.add_enabled(current.is_some(), egui::Button::new(tr("Remove Page Style")).frame(false)).clicked() {
+            cmds.push(Cmd::RemovePageStyle);
+            ui.close();
+        }
+    });
+}
+
 pub fn watermark_menu(app: &App, r: &egui::Response, cmds: &mut Vec<Cmd>) {
     egui::Popup::from_toggle_button_response(r).show(|ui| {
         let mut group = "";

@@ -1600,6 +1600,8 @@ fn design(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         if big(ui, Icon::PageBorders, "Page\nBorders", false, true).clicked() {
             cmds.push(Cmd::PageBordersDialog);
         }
+        let r = big(ui, Icon::Themes, "Page\nStyle", true, true);
+        super::design_ui::page_style_menu(app, &r, cmds);
     });
     group(ui, "Chapters", |ui| {
         let r = big(ui, Icon::Themes, "Chapter\nTheme", true, true);

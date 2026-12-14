@@ -677,6 +677,7 @@ pub fn format_number(n: i32, fmt: &str) -> String {
         "greekLower" | "lowerGreek" => greek(n, false),
         "greekUpper" | "upperGreek" => greek(n, true),
         "cardinalText" => cardinal_text(n),
+        "ordinalText" => ordinal_text(n),
         _ => n.to_string(),
     }
 }
@@ -718,6 +719,37 @@ fn greek(n: i32, upper: bool) -> String {
     let c = lower[i];
     let c = if upper { c.to_uppercase().next().unwrap() } else { c };
     std::iter::repeat_n(c, ((n - 1) / 24 + 1) as usize).collect()
+}
+
+/// "First", "Second", … "Ninety-ninth" (digits from 100 up, with an ordinal suffix).
+fn ordinal_text(n: i32) -> String {
+    if !(1..100).contains(&n) {
+        return format_number(n, "ordinal");
+    }
+    let card = cardinal_text(n);
+    let (head, last) = match card.rfind(['-', ' ']) {
+        Some(i) => (&card[..=i], &card[i + 1..]),
+        None => ("", card.as_str()),
+    };
+    let lw = last.to_lowercase();
+    let ord = match lw.as_str() {
+        "one" => "first".to_string(),
+        "two" => "second".to_string(),
+        "three" => "third".to_string(),
+        "five" => "fifth".to_string(),
+        "eight" => "eighth".to_string(),
+        "nine" => "ninth".to_string(),
+        "twelve" => "twelfth".to_string(),
+        w if w.ends_with('y') => format!("{}ieth", &w[..w.len() - 1]),
+        w => format!("{w}th"),
+    };
+    let ord = if head.is_empty() {
+        let mut c = ord.chars();
+        c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+    } else {
+        ord
+    };
+    format!("{head}{ord}")
 }
 
 fn cardinal_text(n: i32) -> String {

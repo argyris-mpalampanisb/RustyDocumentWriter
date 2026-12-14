@@ -388,6 +388,18 @@ pub const EL: &[(&str, &str)] = &[
     ("Page numbering", "Αρίθμηση σελίδων"),
     ("Continue from previous section", "Συνέχεια από την προηγούμενη ενότητα"),
     ("Start at:", "Έναρξη από:"),
+    ("Page\nStyle", "Στυλ\nσελίδας"),
+    ("Page Styles", "Στυλ σελίδας"),
+    ("Remove Page Style", "Κατάργηση στυλ σελίδας"),
+    ("Night Owl", "Night Owl"),
+    ("Night Owl (Print)", "Night Owl (για εκτύπωση)"),
+    ("Parchment", "Περγαμηνή"),
+    ("Notebook", "Τετράδιο"),
+    ("Graph Paper", "Μιλιμετρέ χαρτί"),
+    ("Blueprint", "Σχέδιο μηχανικού"),
+    ("Manuscript", "Χειρόγραφο"),
+    ("Modern Band", "Μοντέρνα ταινία"),
+    ("Elegant Frame", "Κομψό πλαίσιο"),
     ("Number format", "Μορφή αριθμού"),
     ("Remove Page Numbers", "Κατάργηση αριθμών σελίδας"),
     // WordArt
@@ -1659,6 +1671,7 @@ mod tests {
             .chain(rusty_document_writer::wordart::STYLES.iter().map(|s| s.name))
             .chain(rusty_document_writer::pagenum::STYLES.iter().map(|s| s.name))
             .chain(rusty_document_writer::pagenum::Group::ALL.iter().map(|g| g.label()))
+            .chain(rusty_document_writer::pagestyle::STYLES.iter().map(|s| s.name))
             .chain(super::super::settings::ACCENTS.iter().map(|(n, _)| *n))
             .chain(rusty_document_writer::objects::WRAPS.iter().map(|w| w.1))
             .chain(rusty_document_writer::charts::KINDS.iter().map(|k| k.1))

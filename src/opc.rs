@@ -189,6 +189,14 @@ impl Package {
             .collect()
     }
 
+    /// Remove relationship `id` from `part`'s .rels (the target part stays).
+    pub fn remove_rel(&mut self, part: &str, id: &str) {
+        let path = Self::rels_path_for(part);
+        let Some(mut root) = self.get_xml(&path).map(|d| d.root) else { return };
+        root.children.retain(|n| !matches!(n, xml::Node::Element(e) if e.attr("Id") == Some(id)));
+        self.set(&path, xml::serialize_document(&root, None));
+    }
+
     /// Add a relationship to `part`'s .rels and return its new id.
     pub fn add_rel(&mut self, part: &str, rel_type: &str, target: &str, external: bool) -> String {
         let path = Self::rels_path_for(part);

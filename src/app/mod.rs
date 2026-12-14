@@ -144,6 +144,8 @@ pub enum Cmd {
     /// Restart the caret's section's page numbers at a value, or continue from the previous section.
     PageNumberStart(Option<i32>),
     RemovePageNumbers,
+    ApplyPageStyle(&'static str),
+    RemovePageStyle,
     Margins(f32, f32, f32, f32),
     Orientation(bool),
     PageSize(f32, f32),
@@ -516,6 +518,8 @@ pub struct App {
     /// Design ▸ Chapter Theme options, the gallery's emblem thumbnails and the Insert Chapter dialog.
     pub chapter_opts: rusty_document_writer::chapters::ThemeOptions,
     pub chapter_tiles: Option<Vec<egui::TextureHandle>>,
+    /// Design ▸ Page Style thumbnails (None for styles without a texture).
+    pub page_style_tiles: Option<Vec<Option<egui::TextureHandle>>>,
     pub chapter_dlg: Option<chapters_ui::ChapterDlg>,
 }
 
@@ -643,6 +647,7 @@ impl App {
             welcome: None,
             chapter_opts: Default::default(),
             chapter_tiles: None,
+            page_style_tiles: None,
             chapter_dlg: None,
         };
         app.settings.apply(&cc.egui_ctx);
@@ -1542,6 +1547,19 @@ impl App {
                 self.checkpoint("pagenum");
                 let idx = self.caret.path.first().copied().unwrap_or(0);
                 self.doc.set_page_number_start(idx, start);
+                self.invalidate();
+            }
+            Cmd::ApplyPageStyle(id) => {
+                if let Some(ps) = rusty_document_writer::pagestyle::style(id) {
+                    self.checkpoint("design");
+                    let words = rusty_document_writer::pagenum::Words { page: tr("Page").to_string(), of: tr("of").to_string() };
+                    self.doc.apply_page_style(ps, &words);
+                    self.invalidate();
+                }
+            }
+            Cmd::RemovePageStyle => {
+                self.checkpoint("design");
+                self.doc.remove_page_style();
                 self.invalidate();
             }
             Cmd::RemovePageNumbers => {

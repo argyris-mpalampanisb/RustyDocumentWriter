@@ -170,6 +170,8 @@ pub struct Ctx {
     /// Running Title: the style STYLEREF looks up, and the text shown until the fields update.
     pub title_style: String,
     pub title_cached: String,
+    /// Colour of the accented parts (hex); None = the theme's Accent 1 of the default Office theme.
+    pub accent: Option<String>,
 }
 
 fn run(rpr: &str, inner: &str) -> String {
@@ -330,12 +332,13 @@ pub fn block_xml(st: &PnStyle, place: Place, c: &Ctx) -> String {
         _ => "right",
     };
     let side = place.rule_side();
+    let acc = c.accent.as_deref().unwrap_or(ACCENT);
     let pic = |i: usize| c.pics.get(i).cloned().unwrap_or_default();
     let taper = (st.id == "thin_line").then(|| c.pics.first()).flatten();
     let pbdr = match st.id {
         "thin_line" if taper.is_none() => border(side, 4, "A6A6A6"),
-        "thick_line" => border(side, 24, ACCENT),
-        "x_of_y_accent" => border(side, 18, ACCENT),
+        "thick_line" => border(side, 24, acc),
+        "x_of_y_accent" => border(side, 18, acc),
         "book" => border(side, 4, "BFBFBF"),
         _ => String::new(),
     };
@@ -355,7 +358,7 @@ pub fn block_xml(st: &PnStyle, place: Place, c: &Ctx) -> String {
     let page = |rpr: &str| field(rpr, "PAGE", "1");
     let pages = |rpr: &str| field(rpr, "NUMPAGES", "1");
     let grey = color(GREY);
-    let accent = color(ACCENT);
+    let accent = color(acc);
     let white_bold = format!("{BOLD}{}{}", color("FFFFFF"), size(20));
     let w = &c.words;
     let body = match st.id {
@@ -378,7 +381,7 @@ pub fn block_xml(st: &PnStyle, place: Place, c: &Ctx) -> String {
         "circle" => format!("{}{}", pic(0), page(&white_bold)),
         "rounded_tab" => format!("{}{}{}", pic(0), run("", "<w:tab/>"), page(&white_bold)),
         "accent_block" => {
-            let rpr = format!(r#"{BOLD}{}<w:shd w:val="clear" w:color="auto" w:fill="{ACCENT}"/>"#, color("FFFFFF"));
+            let rpr = format!(r#"{BOLD}{}<w:shd w:val="clear" w:color="auto" w:fill="{acc}"/>"#, color("FFFFFF"));
             format!("{}{}{}", text(&rpr, "\u{a0}\u{a0}"), page(&rpr), text(&rpr, "\u{a0}\u{a0}"))
         }
         "big_corner" => page(&format!("{accent}{}", size(56))),
@@ -593,6 +596,12 @@ impl Document {
 
     /// `insert_page_number` with the words ("Page", "of") in the interface language.
     pub fn insert_page_number_with(&mut self, st: &PnStyle, place: Place, words: &Words) {
+        self.insert_page_number_colored(st, place, words, None);
+    }
+
+    /// `insert_page_number_with` in an accent colour of its own (hex), e.g. a page style's.
+    pub fn insert_page_number_colored(&mut self, st: &PnStyle, place: Place, words: &Words, accent: Option<&str>) {
+        let accent_rgb = accent.and_then(crate::props::Color::from_hex).map(|c| [c.0, c.1, c.2]).unwrap_or(ACCENT_RGB);
         let footer = place == Place::Bottom;
         // A page number lives in one place: clear numbers from the other side first.
         self.remove_page_numbers_in(!footer);
@@ -624,12 +633,12 @@ impl Document {
                     id += 1;
                 }
                 "circle" => {
-                    let r = self.ensure_media(&part, CIRCLE_PART, badge_png(CIRCLE_PT, CIRCLE_PT, CIRCLE_PT / 2.0, ACCENT_RGB));
+                    let r = self.ensure_media(&part, CIRCLE_PART, badge_png(CIRCLE_PT, CIRCLE_PT, CIRCLE_PT / 2.0, accent_rgb));
                     pics.push(float_pic(&r, CIRCLE_PT, CIRCLE_PT, id, "Page Number Circle", "center", (BADGE_LINE_PT - CIRCLE_PT) / 2.0));
                     id += 1;
                 }
                 "rounded_tab" => {
-                    let r = self.ensure_media(&part, TAB_PART, badge_png(TAB_W_PT, TAB_H_PT, 6.0, ACCENT_RGB));
+                    let r = self.ensure_media(&part, TAB_PART, badge_png(TAB_W_PT, TAB_H_PT, 6.0, accent_rgb));
                     pics.push(float_pic(&r, TAB_W_PT, TAB_H_PT, id, "Page Number Tab", "right", (BADGE_LINE_PT - TAB_H_PT) / 2.0));
                     id += 1;
                 }
@@ -643,7 +652,7 @@ impl Document {
                     }
                 }
             }
-            let c = Ctx { even: even_odd && kind == "even", text_w, pics, words: words.clone(), title_style: title_style.clone(), title_cached: title_cached.clone() };
+            let c = Ctx { even: even_odd && kind == "even", text_w, pics, words: words.clone(), title_style: title_style.clone(), title_cached: title_cached.clone(), accent: accent.map(str::to_string) };
             let hf = self.header_footers.get_mut(&rid).expect("rid checked");
             hf.blocks.retain(|b| !is_page_number_block(b));
             // Drop leftover empty paragraphs so the footer doesn't grow with each insert.
@@ -937,5 +946,52 @@ mod tests {
         d.set_page_number_start(0, Some(3));
         d.set_page_number_start(0, None);
         assert_eq!(d.page_number_format(), "upperRoman");
+    }
+
+    /// Page numbers made by Word (a text box shape with mc:AlternateContent, a simple field,
+    /// switches) survive a footer that is re-serialized, and a new page number on the other side.
+    #[test]
+    fn word_made_page_numbers_survive_editing() {
+        let ftr = concat!(
+            r#"<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">"#,
+            r#"<w:p><w:fldSimple w:instr=" PAGE \* roman "><w:r><w:t>i</w:t></w:r></w:fldSimple></w:p>"#,
+            r#"<w:p><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="margin"><wp:align>right</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:extent cx="457200" cy="457200"/><wp:wrapNone/><wp:docPr id="70" name="Oval 1"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE \* MERGEFORMAT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict/></mc:Fallback></mc:AlternateContent></w:r></w:p>"#,
+            "</w:ftr>"
+        );
+        let mut d = Document::new_blank();
+        let rid = d.create_hf(true);
+        let root = xml::parse_str(ftr).unwrap().root;
+        d.header_footers.get_mut(&rid).unwrap().blocks = model::parse_blocks(&root);
+        // The new footer is written from the model (dirty): everything Word wrote must come back.
+        let dir = std::env::temp_dir().join(format!("rdw-pn-word-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("w.docx");
+        d.save_as(&path).unwrap();
+        let back = Document::open(&path).unwrap();
+        let part = back.header_footers.values().map(|h| h.part.clone()).next().unwrap();
+        let x = String::from_utf8_lossy(back.package.get(&part).unwrap()).to_string();
+        for needle in ["mc:AlternateContent", "w:txbxContent", "w:fldSimple", r"PAGE \* roman", "mc:Fallback"] {
+            assert!(x.contains(needle), "{needle} lost: {x}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn field_switches_format_numbers() {
+        use crate::layout::para::field_number;
+        assert_eq!(field_number(4, r" PAGE \* roman \* MERGEFORMAT ", "decimal"), "iv");
+        assert_eq!(field_number(4, r"PAGE \* ROMAN", "decimal"), "IV");
+        assert_eq!(field_number(2, r"PAGE \* ArabicDash", "decimal"), "- 2 -");
+        assert_eq!(field_number(21, r"PAGE \* CardText", "decimal"), "twenty-one");
+        assert_eq!(field_number(21, r"PAGE \* OrdText \* FirstCap", "decimal"), "Twenty-first");
+        assert_eq!(field_number(12, r"PAGE \* OrdText", "decimal"), "twelfth");
+        assert_eq!(field_number(3, r"PAGE \* Ordinal", "decimal"), "3rd");
+        assert_eq!(field_number(28, r"PAGE \* alphabetic", "decimal"), "bb");
+        assert_eq!(field_number(7, r#"PAGE \# "000""#, "decimal"), "007");
+        assert_eq!(field_number(255, r"PAGE \* Hex", "decimal"), "FF");
+        assert_eq!(field_number(3, r"PAGE \* CardText \* Upper", "decimal"), "THREE");
+        // No switch: the section's format.
+        assert_eq!(field_number(9, "PAGE", "upperRoman"), "IX");
+        assert_eq!(field_number(9, r"PAGE \* MERGEFORMAT", "lowerLetter"), "i");
     }
 }

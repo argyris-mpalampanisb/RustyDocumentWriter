@@ -8,7 +8,7 @@
 //! w:tblGrid as saved in the file, etc.
 
 mod drawing;
-mod para;
+pub(crate) mod para;
 mod reuse;
 mod table;
 pub mod warp;
@@ -521,6 +521,10 @@ pub struct Ctx<'a> {
     pub current_footnote: RefCell<Option<String>>,
     pub cur_sect: RefCell<SectionProps>,
     pub cell_bg: RefCell<Option<Color>>,
+    /// The page colour: "automatic" text on a dark page is drawn light, as in Word.
+    pub page_bg: Option<Color>,
+    /// The numbers of the page being laid out (text boxes evaluate PAGE fields with them).
+    pub page_nums: RefCell<Option<para::PageNums>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -547,6 +551,8 @@ impl<'a> Ctx<'a> {
             current_footnote: RefCell::new(None),
             cur_sect: RefCell::new(SectionProps::default()),
             cell_bg: RefCell::new(None),
+            page_nums: RefCell::new(None),
+            page_bg: doc.shell.child("w:background").and_then(|b| doc.theme_ctx().color_of(b, "w:color", "w:themeColor", "w:themeTint", "w:themeShade")).flatten(),
         }
     }
 
@@ -594,6 +600,42 @@ impl<'a> Ctx<'a> {
             Story::Endnote(_) => self.doc.endnotes.part.clone().unwrap_or_default(),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Page fill picture
+
+/// Word's page fill picture (`w:background/v:background/v:fill`, Design ▸ Page Color ▸ Fill Effects):
+/// its data and whether it is tiled (`type="tile"`; otherwise stretched over the page).
+fn background_picture(doc: &Document) -> Option<(String, std::sync::Arc<Vec<u8>>, bool)> {
+    let fill = doc.shell.child("w:background")?.find_local("fill")?;
+    let rid = fill.attr("r:id")?;
+    let (key, data) = doc.image_for(&doc.main_part, rid)?;
+    Some((key, data, fill.attr("type") == Some("tile")))
+}
+
+/// The items drawing the fill picture on a `w`×`h` page: one stretched picture, or tiles at the
+/// picture's own size (96 dpi, as Word).
+fn background_items(pic: Option<&(String, std::sync::Arc<Vec<u8>>, bool)>, w: f32, h: f32) -> Vec<Item> {
+    let Some((key, data, tile)) = pic else { return Vec::new() };
+    let item = |x: f32, y: f32, iw: f32, ih: f32| Item::Image { key: key.clone(), data: data.clone(), x, y, w: iw, h: ih, crop: [0.0; 4], rot: 0.0, flip: (false, false) };
+    if !*tile {
+        return vec![item(0.0, 0.0, w, h)];
+    }
+    let dims = image::ImageReader::new(std::io::Cursor::new(&data[..])).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+    let Some((pw, ph)) = dims else { return vec![item(0.0, 0.0, w, h)] };
+    let (tw, th) = ((pw as f32 * 0.75).max(4.0), (ph as f32 * 0.75).max(4.0));
+    let mut out = Vec::new();
+    let mut y = 0.0;
+    while y < h && out.len() < 4000 {
+        let mut x = 0.0;
+        while x < w {
+            out.push(item(x, y, tw, th));
+            x += tw;
+        }
+        y += th;
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -741,12 +783,12 @@ impl<'c, 'a> Flow<'c, 'a> {
         self.body_bottom - self.footnote_height - self.y
     }
 
-    fn header_frag(&self, rid: &Option<String>, page_no: i32, total: i32, refs: &std::rc::Rc<HashMap<String, (String, String)>>) -> Option<Frag> {
+    fn header_frag(&self, rid: &Option<String>, page_no: i32, (total, sect_total): (i32, i32), refs: &std::rc::Rc<HashMap<String, (String, String)>>) -> Option<Frag> {
         let rid = rid.as_ref()?;
         let hf = self.ctx.doc.header_footers.get(rid)?;
         let w = self.sect.page_w - self.sect.margin_left - self.sect.margin_right - self.sect.gutter;
         let mut counters = crate::props::ListCounters::default();
-        let pc = para::PageNums { page: page_no, total, fmt: self.sect.pg_num_fmt.clone(), refs: refs.clone() };
+        let pc = para::PageNums { page: page_no, total, sect_total, fmt: self.sect.pg_num_fmt.clone(), refs: refs.clone() };
         Some(para::layout_blocks(self.ctx, &hf.blocks, w, &Story::HeaderFooter(rid.clone()), &[], None, &mut counters, Some(&pc)))
     }
 
@@ -770,12 +812,12 @@ impl<'c, 'a> Flow<'c, 'a> {
         let mut body_top = s.margin_top;
         let mut body_bottom = s.page_h - s.margin_bottom;
         let none = Default::default();
-        if let Some(fr) = self.header_frag(&h, self.page_number, 0, &none) {
+        if let Some(fr) = self.header_frag(&h, self.page_number, (0, 0), &none) {
             if !s.top_fixed {
                 body_top = body_top.max(s.margin_header + fr.height);
             }
         }
-        if let Some(fr) = self.header_frag(&f, self.page_number, 0, &none) {
+        if let Some(fr) = self.header_frag(&f, self.page_number, (0, 0), &none) {
             if !s.bottom_fixed {
                 body_bottom = body_bottom.min(s.page_h - s.margin_footer - fr.height);
             }
@@ -1396,6 +1438,11 @@ pub fn layout_document_reusing(doc: &Document, fonts: &FontDb, opts: &LayoutOpti
     let mut page_in_sec = 0;
     let mut pages = std::mem::take(&mut flow.pages);
     let mut stylerefs = StyleRefs::new(ctx.doc);
+    let bg_pic = background_picture(ctx.doc);
+    let mut sect_pages: HashMap<usize, i32> = HashMap::new();
+    for p in &pages {
+        *sect_pages.entry(p.section).or_default() += 1;
+    }
     for page in pages.iter_mut() {
         let refs = std::rc::Rc::new(stylerefs.page(ctx.doc, page));
         if page.section != last_sec {
@@ -1418,10 +1465,11 @@ pub fn layout_document_reusing(doc: &Document, fonts: &FontDb, opts: &LayoutOpti
         flow.hf = PageCtx { hdr: hf_state.hdr.clone(), ftr: hf_state.ftr.clone() };
         let (h, f) = flow.hf_choice(page.number, page_in_sec == 1);
         let x = sp.margin_left + sp.gutter;
-        let mut extra_items = Vec::new();
+        // The page's fill picture lies under everything, headers included.
+        let mut extra_items = background_items(bg_pic.as_ref(), page.width, page.height);
         let mut extra_lines = Vec::new();
         let mut hf_objects = Vec::new();
-        if let Some(mut fr) = flow.header_frag(&h, page.number, total, &refs) {
+        if let Some(mut fr) = flow.header_frag(&h, page.number, (total, sect_pages[&page.section]), &refs) {
             fr.translate(x, sp.margin_header);
             hf_objects.extend(fr.objects.drain(..).map(|(s, o, _)| (s, o)));
             for (it, _) in fr.floats.drain(..) {
@@ -1430,7 +1478,7 @@ pub fn layout_document_reusing(doc: &Document, fonts: &FontDb, opts: &LayoutOpti
             extra_items.extend(fr.items);
             extra_lines.extend(fr.lines);
         }
-        if let Some(mut fr) = flow.header_frag(&f, page.number, total, &refs) {
+        if let Some(mut fr) = flow.header_frag(&f, page.number, (total, sect_pages[&page.section]), &refs) {
             let y = sp.page_h - sp.margin_footer - fr.height;
             fr.translate(x, y);
             hf_objects.extend(fr.objects.drain(..).map(|(s, o, _)| (s, o)));
