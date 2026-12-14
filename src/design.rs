@@ -710,6 +710,10 @@ pub const COLOR_SCHEMES: &[ColorScheme] = &[
     ColorScheme { name: "Marine", colors: ["000000", "FFFFFF", "102A43", "F0F4F8", "0B7285", "1098AD", "364FC7", "F08C00", "2B8A3E", "C2255C", "1971C2", "862E9C"] },
     ColorScheme { name: "Night Owl", colors: ["000000", "FFFFFF", "011627", "D6DEEB", "82AAFF", "C792EA", "7FDBCA", "ECC48D", "F78C6C", "ADDB67", "82AAFF", "C792EA"] },
     ColorScheme { name: "Blueprint", colors: ["000000", "FFFFFF", "0F2F57", "E6F0FA", "E8F4FF", "FFD166", "B5E48C", "F4A6A6", "C3B1E1", "FFFFFF", "BDE0FE", "FFD6A5"] },
+    ColorScheme { name: "Chalkboard", colors: ["000000", "FFFFFF", "2B3A32", "EDEDE6", "F6E27F", "F49AC2", "9AD0F5", "B8E986", "FFB570", "D7B9F5", "9AD0F5", "F49AC2"] },
+    ColorScheme { name: "Terminal", colors: ["000000", "FFFFFF", "0A0F0A", "C8FFD4", "7CFF9E", "FFB000", "00E5FF", "FF6AD5", "B6FF00", "FFFFFF", "00E5FF", "FF6AD5"] },
+    ColorScheme { name: "Starry Night", colors: ["000000", "FFFFFF", "0B1026", "E8E6F5", "C9B8FF", "FFD27F", "7FD1FF", "FF9EC7", "9EFFC9", "FFFFFF", "7FD1FF", "FF9EC7"] },
+    ColorScheme { name: "Winter", colors: ["000000", "FFFFFF", "1E3550", "EEF4FA", "3E6E9E", "7FA7C9", "4F7A5A", "C25B6E", "9BB7D4", "A8B8C8", "3E6E9E", "7A5C8E"] },
     ColorScheme { name: "Paper", colors: ["000000", "FFFFFF", "444D26", "FEFAC9", "A5B592", "F3A447", "E7BC29", "D092A7", "9C85C0", "809EC2", "8E58B6", "7F6F6F"] },
 ];
 
