@@ -14,6 +14,8 @@
 #            --no-smoke     skip the smoke tests (they need Wine and Podman)
 #            --yes          publish without asking
 #            --allow-dirty  build from uncommitted changes (test builds; never with publish)
+#            --no-install   don't refresh this PC's own copy (by default a linux-x64 build is installed
+#                           with tools/install-local.sh, so the installed app never lags behind a release)
 #
 # Release steps: bump the version in Cargo.toml, commit "Release x.y.z", tag vX.Y.Z, push main and
 # the tag (Actions starts macOS), then `tools/release/release.sh all`.
@@ -37,13 +39,14 @@ cd "$ROOT"
 ARGS=("$@")
 MODE=${1:-}
 shift || true
-CHECK_ONLY=0 SMOKE=1 YES=0 DIRTY=0 ONLY=""
+CHECK_ONLY=0 SMOKE=1 YES=0 DIRTY=0 INSTALL=1 ONLY=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --check-only) CHECK_ONLY=1 ;;
         --no-smoke) SMOKE=0 ;;
         --yes) YES=1 ;;
         --allow-dirty) DIRTY=1 ;;
+        --no-install) INSTALL=0 ;;
         --only) ONLY=${2:-}; shift ;;
         --only=*) ONLY=${1#--only=} ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -52,7 +55,7 @@ while [ $# -gt 0 ]; do
 done
 case "$MODE" in
     build|publish|all) ;;
-    *) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 
 # Never max out the PC (the owner's #1 rule): builds run in a capped user scope (12 GB RAM,
@@ -330,5 +333,9 @@ if [ "$MODE" != publish ]; then
     [ $SMOKE = 1 ] && smoke
     say "Built in dist/$TAG/"
     (cd "$OUT" && sha256sum -- * | sed 's/^/    /')
+    if [ $INSTALL = 1 ] && wanted linux-x64 && [ "$(uname -m)" = x86_64 ]; then
+        say "Installing linux-x64 on this PC (--no-install skips this)"
+        "$ROOT/tools/install-local.sh" --from "$OUT/rusty-document-writer-linux-x64.tar.gz"
+    fi
 fi
 [ "$MODE" = build ] || publish
