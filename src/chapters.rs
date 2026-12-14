@@ -252,7 +252,7 @@ impl Document {
 
     /// An inline picture run of one of the pack's pieces, `w_pt` wide, raised by `raise_pt`.
     /// `id` is the next free drawing id (advanced here: one paragraph can hold several pictures).
-    fn piece_run(&mut self, part: &str, pk: &Pack, piece: &str, w_pt: f32, raise_pt: f32, id: &mut u32) -> String {
+    pub(crate) fn piece_run(&mut self, part: &str, pk: &Pack, piece: &str, w_pt: f32, raise_pt: f32, id: &mut u32) -> String {
         let (bytes, name) = match piece {
             "emblem" => (pk.emblem.to_vec(), "Emblem"),
             "flourish" => (pk.flourish.to_vec(), "Flourish"),
@@ -462,7 +462,7 @@ impl Document {
 
 impl Document {
     /// A new, empty header or footer part (not referenced yet).
-    fn new_hf_part(&mut self, footer: bool) -> String {
+    pub(crate) fn new_hf_part(&mut self, footer: bool) -> String {
         let (stem, root_tag, rel, ct) = if footer {
             ("footer", "w:ftr", opc::REL_FOOTER, "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml")
         } else {

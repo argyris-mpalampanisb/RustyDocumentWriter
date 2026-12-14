@@ -141,6 +141,8 @@ pub enum Cmd {
     InsertDateTime,
     PageNumber(&'static str, rusty_document_writer::pagenum::Place),
     PageNumberFormat(&'static str),
+    /// Restart the caret's section's page numbers at a value, or continue from the previous section.
+    PageNumberStart(Option<i32>),
     RemovePageNumbers,
     Margins(f32, f32, f32, f32),
     Orientation(bool),
@@ -1526,13 +1528,20 @@ impl App {
             Cmd::PageNumber(id, place) => {
                 if let Some(st) = rusty_document_writer::pagenum::style(id) {
                     self.checkpoint("pagenum");
-                    self.doc.insert_page_number(st, place);
+                    let words = rusty_document_writer::pagenum::Words { page: tr("Page").to_string(), of: tr("of").to_string() };
+                    self.doc.insert_page_number_with(st, place, &words);
                     self.invalidate();
                 }
             }
             Cmd::PageNumberFormat(fmt) => {
                 self.checkpoint("pagenum");
                 self.doc.set_page_number_format(fmt);
+                self.invalidate();
+            }
+            Cmd::PageNumberStart(start) => {
+                self.checkpoint("pagenum");
+                let idx = self.caret.path.first().copied().unwrap_or(0);
+                self.doc.set_page_number_start(idx, start);
                 self.invalidate();
             }
             Cmd::RemovePageNumbers => {

@@ -2036,11 +2036,12 @@ fn help(ui: &mut Ui, cmds: &mut Vec<Cmd>) {
 // Insert → Page Number gallery
 
 fn page_number_menu(app: &App, r: &Response, cmds: &mut Vec<Cmd>) {
-    use rusty_document_writer::pagenum::{self, Place};
+    use rusty_document_writer::pagenum::{self, Group, Place};
     egui::Popup::from_toggle_button_response(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         let id = Id::NULL.with("pagenum-place");
         let mut place: Place = ui.data(|d| d.get_temp(id)).unwrap_or(Place::Bottom);
-        ui.set_width(300.0);
+        let width = 400.0;
+        ui.set_width(width);
         ui.horizontal(|ui| {
             for (p, label) in [(Place::Bottom, "Bottom of Page"), (Place::Top, "Top of Page")] {
                 if ui.selectable_label(place == p, tr(label)).clicked() {
@@ -2050,19 +2051,32 @@ fn page_number_menu(app: &App, r: &Response, cmds: &mut Vec<Cmd>) {
         });
         ui.data_mut(|d| d.insert_temp(id, place));
         ui.separator();
-        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-            for st in pagenum::STYLES {
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(rect, 3.0, pal().hover);
+        egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
+            let col_w = (width - 6.0) / 2.0;
+            for group in Group::ALL {
+                ui.label(egui::RichText::new(tr(group.label())).size(11.5).strong().color(pal().text_dim));
+                let styles: Vec<_> = pagenum::STYLES.iter().filter(|s| s.group == group).collect();
+                for pair in styles.chunks(2) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for st in pair {
+                            let (rect, resp) = ui.allocate_exact_size(vec2(col_w, 62.0), Sense::click());
+                            if resp.hovered() {
+                                ui.painter().rect_filled(rect, 3.0, pal().hover);
+                            }
+                            let tile = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(rect.width() - 8.0, 38.0));
+                            paint_page_number_preview(ui, tile, st, place);
+                            let label = ui.painter().layout(tr(st.name).to_string(), theme::ui_font(11.5), pal().text, tile.width());
+                            ui.painter().galley(pos2(tile.left(), tile.bottom() + 3.0), label, pal().text);
+                            let resp = resp.on_hover_text(tr(st.name));
+                            if resp.clicked() {
+                                cmds.push(Cmd::PageNumber(st.id, place));
+                                ui.close();
+                            }
+                        }
+                    });
                 }
-                let tile = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(rect.width() - 8.0, 40.0));
-                paint_page_number_preview(ui, tile, st, place);
-                ui.painter().text(pos2(tile.left(), tile.bottom() + 9.0), Align2::LEFT_CENTER, tr(st.name), theme::ui_font(12.0), pal().text);
-                if resp.clicked() {
-                    cmds.push(Cmd::PageNumber(st.id, place));
-                    ui.close();
-                }
+                ui.add_space(4.0);
             }
         });
         ui.separator();
@@ -2076,6 +2090,23 @@ fn page_number_menu(app: &App, r: &Response, cmds: &mut Vec<Cmd>) {
             }
         });
         ui.separator();
+        // Page numbering of the section holding the caret.
+        ui.label(egui::RichText::new(tr("Page numbering")).size(11.5).color(pal().text_dim));
+        let idx = app.caret.path.first().copied().unwrap_or(0);
+        let start = app.doc.page_number_start(idx);
+        if ui.radio(start.is_none(), tr("Continue from previous section")).clicked() && start.is_some() {
+            cmds.push(Cmd::PageNumberStart(None));
+        }
+        ui.horizontal(|ui| {
+            if ui.radio(start.is_some(), tr("Start at:")).clicked() && start.is_none() {
+                cmds.push(Cmd::PageNumberStart(Some(1)));
+            }
+            let mut n = start.unwrap_or(1);
+            if ui.add_enabled(start.is_some(), egui::DragValue::new(&mut n).range(0..=9999)).changed() {
+                cmds.push(Cmd::PageNumberStart(Some(n)));
+            }
+        });
+        ui.separator();
         let has = app.doc.has_page_numbers();
         if ui.add_enabled(has, egui::Button::new(tr("Remove Page Numbers")).frame(false).min_size(vec2(ui.min_rect().width().max(150.0), 24.0))).clicked() {
             cmds.push(Cmd::RemovePageNumbers);
@@ -2084,16 +2115,30 @@ fn page_number_menu(app: &App, r: &Response, cmds: &mut Vec<Cmd>) {
     });
 }
 
-/// A miniature page edge showing where and how the number will appear.
+/// A miniature page edge showing where and how the number will appear. Styles in the outside
+/// corner show a two-page spread (left page numbered on the left).
 fn paint_page_number_preview(ui: &Ui, tile: Rect, st: &rusty_document_writer::pagenum::PnStyle, place: rusty_document_writer::pagenum::Place) {
+    use rusty_document_writer::pagenum::Align as PA;
+    if st.align == PA::Outside {
+        let half = (tile.width() - 4.0) / 2.0;
+        let l = Rect::from_min_size(tile.min, vec2(half, tile.height()));
+        let r = Rect::from_min_size(tile.min + vec2(half + 4.0, 0.0), vec2(half, tile.height()));
+        paint_page_number_page(ui, l, st, place, PA::Left, 8.0, "2");
+        paint_page_number_page(ui, r, st, place, PA::Right, 8.0, "3");
+    } else {
+        paint_page_number_page(ui, tile, st, place, st.align, 16.0, "1");
+    }
+}
+
+fn paint_page_number_page(ui: &Ui, tile: Rect, st: &rusty_document_writer::pagenum::PnStyle, place: rusty_document_writer::pagenum::Place, align: rusty_document_writer::pagenum::Align, margin: f32, n: &str) {
     use rusty_document_writer::pagenum::{Align as PA, Place};
     let p = ui.painter();
     p.rect_filled(tile, 2.0, Color32::WHITE);
-    let margin = 18.0;
     let inner = tile.shrink2(vec2(margin, 0.0));
     let accent = Color32::from_rgb(0x15, 0x60, 0x82);
     let rule = Color32::from_gray(0xA6);
     let ink = Color32::from_gray(0x20);
+    let grey = Color32::from_gray(0x7F);
     // Body text hint on the side away from the number.
     let (num_y, text_y0) = match place {
         Place::Bottom => (tile.bottom() - 11.0, tile.top() + 6.0),
@@ -2104,17 +2149,76 @@ fn paint_page_number_preview(ui: &Ui, tile: Rect, st: &rusty_document_writer::pa
         let w = if i == 1 { inner.width() * 0.6 } else { inner.width() };
         p.hline(inner.left()..=(inner.left() + w), y, Stroke::new(2.0, Color32::from_gray(0xE2)));
     }
-    let (label, color, font) = match st.id {
-        "brackets" => ("[1]", ink, theme::ui_font(10.0)),
-        "thick_line" => ("1", accent, theme::bold_font(10.0)),
-        _ => ("1", ink, theme::ui_font(10.0)),
+    let f = theme::ui_font(9.5);
+    let b = theme::bold_font(9.5);
+    let white = Color32::WHITE;
+    // (text, font, colour) pieces laid out side by side.
+    let pieces: Vec<(String, egui::FontId, Color32)> = match st.id {
+        "brackets" => vec![("[1]".into(), f.clone(), ink)],
+        "dashes" => vec![("— 1 —".into(), f.clone(), ink)],
+        "dots" => vec![("•  ".into(), f.clone(), grey), ("1".into(), f.clone(), ink), ("  •".into(), f.clone(), grey)],
+        "pipes" => vec![("|  ".into(), f.clone(), grey), ("1".into(), f.clone(), ink), ("  |".into(), f.clone(), grey)],
+        "thick_line" => vec![("1".into(), b.clone(), accent)],
+        "page_x" => vec![(format!("{} 1", tr("Page")), f.clone(), ink)],
+        "side_bar" => vec![(tr("Page").to_string(), f.clone(), grey), ("  |  ".into(), b.clone(), accent), ("1".into(), b.clone(), ink)],
+        "running" => vec![(tr("Chapter title").to_string(), theme::ui_font(9.0), grey), ("  ·  1".into(), f.clone(), ink)],
+        "x_of_y_bold" => vec![(format!("{} ", tr("Page")), f.clone(), ink), ("1".into(), b.clone(), ink), (format!(" {} ", tr("of")), f.clone(), ink), ("3".into(), b.clone(), ink)],
+        "x_of_y_accent" => vec![(format!("{} 1 {} 3", tr("Page"), tr("of")), f.clone(), accent)],
+        "x_slash_y" => vec![("1".into(), f.clone(), ink), (" / ".into(), f.clone(), grey), ("3".into(), f.clone(), ink)],
+        "circle" | "rounded_tab" => vec![("1".into(), b.clone(), white)],
+        "accent_block" => vec![("  1  ".into(), b.clone(), white)],
+        "big_corner" => vec![(n.into(), theme::ui_font(17.0), accent)],
+        "book" => vec![(n.into(), f.clone(), Color32::from_gray(0x40))],
+        _ => vec![("1".into(), f.clone(), ink)],
     };
-    let (x, align) = match st.align {
-        PA::Left => (inner.left(), Align2::LEFT_CENTER),
-        PA::Center => (inner.center().x, Align2::CENTER_CENTER),
-        PA::Right => (inner.right(), Align2::RIGHT_CENTER),
+    let galleys: Vec<_> = pieces.into_iter().map(|(t, font, c)| p.layout_no_wrap(t, font, c)).collect();
+    let text_w: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let text_h = galleys.iter().map(|g| g.size().y).fold(0.0, f32::max);
+    // Flourishes: the pack's band halves either side, drawn as tapering strokes in its ink.
+    let pack = st.pack();
+    let band = if pack.is_some() { (inner.width() - text_w - 12.0).max(8.0) / 2.0 } else { 0.0 };
+    let total = text_w + 2.0 * band + if pack.is_some() { 12.0 } else { 0.0 };
+    let mut x = match align {
+        PA::Left => inner.left(),
+        PA::Center => inner.center().x - total / 2.0,
+        _ => inner.right() - total,
     };
-    p.text(pos2(x, num_y), align, label, font, color);
+    let num_rect = Rect::from_min_size(pos2(x + band + if pack.is_some() { 6.0 } else { 0.0 }, num_y - text_h / 2.0), vec2(text_w, text_h));
+    match st.id {
+        "circle" => {
+            p.circle_filled(num_rect.center(), 8.0, accent);
+        }
+        "rounded_tab" => {
+            let r = Rect::from_center_size(num_rect.center(), vec2(22.0, 12.0));
+            p.rect_filled(r, 4.0, accent);
+        }
+        "accent_block" => {
+            p.rect_filled(num_rect.expand2(vec2(0.0, 1.0)), 0.0, accent);
+        }
+        _ => {}
+    }
+    if let Some(pk) = pack {
+        let c = u32::from_str_radix(pk.ink, 16).unwrap_or(0);
+        let ink = Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8);
+        for (x0, x1, thin_at_x0) in [(x, x + band, true), (x + band + 12.0 + text_w, x + total, false)] {
+            let n = 16;
+            let pt = |i: usize, s: f32| {
+                let t = i as f32 / n as f32;
+                let w = if thin_at_x0 { t } else { 1.0 - t };
+                pos2(x0 + (x1 - x0) * t, num_y + s * (0.3 + 1.2 * w))
+            };
+            let mut poly: Vec<egui::Pos2> = (0..=n).map(|i| pt(i, -1.0)).collect();
+            poly.extend((0..=n).rev().map(|i| pt(i, 1.0)));
+            p.add(egui::Shape::convex_polygon(poly, ink, Stroke::NONE));
+            p.circle_filled(pos2(if thin_at_x0 { x1 - 2.0 } else { x0 + 2.0 }, num_y), 1.6, ink);
+        }
+        x += band + 6.0;
+    }
+    for g in galleys {
+        let w = g.size().x;
+        p.galley(pos2(x, num_y - g.size().y / 2.0), g, ink);
+        x += w;
+    }
     // Decorative rules on the side facing the body text.
     let toward_body = if place == Place::Bottom { -8.0 } else { 8.0 };
     match st.id {
@@ -2134,6 +2238,12 @@ fn paint_page_number_preview(ui: &Ui, tile: Rect, st: &rusty_document_writer::pa
         }
         "thick_line" => {
             p.hline(inner.x_range(), num_y + toward_body, Stroke::new(3.0, accent));
+        }
+        "x_of_y_accent" => {
+            p.hline(inner.x_range(), num_y + toward_body, Stroke::new(2.0, accent));
+        }
+        "book" => {
+            p.hline(inner.x_range(), num_y + toward_body, Stroke::new(0.7, Color32::from_gray(0xBF)));
         }
         _ => {}
     }

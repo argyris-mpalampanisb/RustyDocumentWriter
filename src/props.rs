@@ -656,6 +656,7 @@ pub fn format_number(n: i32, fmt: &str) -> String {
     match fmt {
         "decimal" => n.to_string(),
         "decimalZero" => format!("{:02}", n),
+        "numberInDash" => format!("- {n} -"),
         "upperRoman" => roman(n).to_uppercase(),
         "lowerRoman" => roman(n),
         "upperLetter" => letters(n).to_uppercase(),

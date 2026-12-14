@@ -362,6 +362,32 @@ pub const EL: &[(&str, &str)] = &[
     ("Brackets", "Αγκύλες"),
     ("Thin Line", "Λεπτή γραμμή"),
     ("Thick Line", "Παχιά γραμμή"),
+    ("Plain Number Left", "Απλός αριθμός αριστερά"),
+    ("Plain Number Center", "Απλός αριθμός στο κέντρο"),
+    ("Plain Number Right", "Απλός αριθμός δεξιά"),
+    ("Dashes", "Παύλες"),
+    ("Dots", "Τελείες"),
+    ("Pipes", "Κάθετες γραμμές"),
+    ("Page X", "Σελίδα Χ"),
+    ("Side Bar", "Πλαϊνή μπάρα"),
+    ("Running Title", "Τρέχων τίτλος"),
+    ("Page X of Y", "Σελίδα Χ από Υ"),
+    ("Bold Numbers", "Έντονοι αριθμοί"),
+    ("Slash", "Κάθετος"),
+    ("Rounded Tab", "Στρογγυλεμένη καρτέλα"),
+    ("Accent Block", "Μπλοκ έμφασης"),
+    ("Large Number", "Μεγάλος αριθμός"),
+    ("Book (Outside Corners)", "Βιβλίο (εξωτερικές γωνίες)"),
+    ("Flourish: Explorer's Journal", "Στολίδι: Ημερολόγιο εξερευνητή"),
+    ("Flourish: Clockwork", "Στολίδι: Ρολογάδικο"),
+    ("Flourish: Seafarer", "Στολίδι: Θαλασσοπόρος"),
+    ("Flourish: Keys & Doors", "Στολίδι: Κλειδιά και πόρτες"),
+    ("Simple", "Απλοί"),
+    ("Decorative", "Διακοσμητικοί"),
+    ("of", "από"),
+    ("Page numbering", "Αρίθμηση σελίδων"),
+    ("Continue from previous section", "Συνέχεια από την προηγούμενη ενότητα"),
+    ("Start at:", "Έναρξη από:"),
     ("Number format", "Μορφή αριθμού"),
     ("Remove Page Numbers", "Κατάργηση αριθμών σελίδας"),
     // WordArt
@@ -1632,6 +1658,7 @@ mod tests {
             .chain(rusty_document_writer::texttheme::THEMES.iter().map(|t| t.name))
             .chain(rusty_document_writer::wordart::STYLES.iter().map(|s| s.name))
             .chain(rusty_document_writer::pagenum::STYLES.iter().map(|s| s.name))
+            .chain(rusty_document_writer::pagenum::Group::ALL.iter().map(|g| g.label()))
             .chain(super::super::settings::ACCENTS.iter().map(|(n, _)| *n))
             .chain(rusty_document_writer::objects::WRAPS.iter().map(|w| w.1))
             .chain(rusty_document_writer::charts::KINDS.iter().map(|k| k.1))
