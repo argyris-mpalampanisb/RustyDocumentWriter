@@ -29,7 +29,7 @@ use std::sync::{Mutex, OnceLock};
 const VAR_PREFIX: &str = "RDW.Paint.";
 pub const NAME_PREFIX: &str = "RDW Page Paint ";
 /// Resolution of the painted pictures (dots per inch).
-const DPI: f32 = 110.0;
+const DPI: f32 = 150.0;
 /// Soft edge of a brush stroke (pixels).
 const FEATHER: f32 = 1.6;
 
@@ -75,7 +75,8 @@ pub fn encode(layers: &[Layer]) -> String {
 pub fn decode(s: &str) -> Vec<Layer> {
     s.split('#')
         .filter_map(|part| {
-            let (effect, strokes) = part.split_once(':')?;
+            // Effect ids may hold a colon themselves (`serpent:basilisk`); strokes never do.
+            let (effect, strokes) = part.rsplit_once(':')?;
             let strokes: Vec<Stroke> = strokes
                 .split(';')
                 .filter_map(|st| {
@@ -237,20 +238,52 @@ pub fn render(layers: &[Layer], page: &PageBox) -> Option<Rendered> {
     if layers.iter().all(|l| l.effect.is_none()) {
         return None;
     }
-    let (w, h, masks) = layer_masks(layers, page, DPI);
-    let looks: Vec<Option<std::sync::Arc<image::RgbImage>>> = layers.iter().map(|l| l.effect.as_deref().map(|e| effect_pixels(e, page))).collect();
+    let (w, h) = px_size(page, DPI);
+    let raw: Vec<Vec<f32>> = layers.iter().map(|l| layer_mask(l, w, h, DPI)).collect();
+    // What each layer may show: not where a newer layer is.
+    let mut free: Vec<Vec<f32>> = Vec::with_capacity(layers.len());
+    let mut above = vec![0.0f32; (w * h) as usize];
+    for m in raw.iter().rev() {
+        free.push(above.iter().map(|a| 1.0 - a).collect());
+        for (a, v) in above.iter_mut().zip(m.iter()) {
+            *a = a.max(*v);
+        }
+    }
+    free.reverse();
+    // Each layer's own picture: a look through its area, or its art (serpents).
+    enum Paint {
+        Look(std::sync::Arc<image::RgbImage>),
+        Art(image::RgbaImage),
+    }
+    let paints: Vec<Option<Paint>> = layers
+        .iter()
+        .map(|l| {
+            let e = l.effect.as_deref()?;
+            if crate::serpents::is_serpent(e) {
+                crate::serpents::draw(e, l, page, DPI).map(Paint::Art)
+            } else {
+                Some(Paint::Look(effect_pixels(e, page)))
+            }
+        })
+        .collect();
     let mut img = image::RgbaImage::new(w, h);
     let (mut minx, mut miny, mut maxx, mut maxy) = (w, h, 0, 0);
     for y in 0..h {
         for x in 0..w {
             let i = (y * w + x) as usize;
             let (mut c, mut a) = ([0.0f32; 3], 0.0f32);
-            for (k, m) in masks.iter().enumerate() {
-                let (ma, Some(look)) = (m[i], looks[k].as_ref()) else { continue };
+            for (k, p) in paints.iter().enumerate() {
+                let (p, ma) = match p {
+                    Some(Paint::Look(look)) => (*look.get_pixel(x, y), raw[k][i] * free[k][i]),
+                    Some(Paint::Art(art)) => {
+                        let q = art.get_pixel(x, y);
+                        (image::Rgb([q[0], q[1], q[2]]), q[3] as f32 / 255.0 * free[k][i])
+                    }
+                    None => continue,
+                };
                 if ma <= 0.0 {
                     continue;
                 }
-                let p = look.get_pixel(x, y);
                 let oa = ma + a * (1.0 - ma);
                 for j in 0..3 {
                     c[j] = (p[j] as f32 * ma + c[j] * a * (1.0 - ma)) / oa.max(1e-6);
@@ -620,6 +653,7 @@ mod tests {
         let l = vec![
             Layer { effect: Some("winter".into()), strokes: vec![stroke(20.0, &[(10.0, 20.5), (30.0, 40.0)]), Stroke { erase: true, r: 8.0, pts: vec![(15.0, 25.0)] }] },
             Layer { effect: None, strokes: vec![stroke(5.0, &[(1.0, 2.0)])] },
+            Layer { effect: Some("serpent:basilisk".into()), strokes: vec![stroke(9.0, &[(3.0, 4.0), (5.0, 6.0)])] },
         ];
         assert_eq!(decode(&encode(&l)), l);
     }

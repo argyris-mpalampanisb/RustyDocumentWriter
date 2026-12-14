@@ -422,6 +422,14 @@ pub const EL: &[(&str, &str)] = &[
     ("No effect", "Χωρίς εφέ"),
     ("Delete layer", "Διαγραφή επιπέδου"),
     ("Back to the pointer", "Επιστροφή στον δείκτη"),
+    ("Serpents", "Φίδια"),
+    ("Page looks", "Όψεις σελίδας"),
+    ("Rattlesnake", "Κροταλίας"),
+    ("Reticulated Python", "Δικτυωτός πύθωνας"),
+    ("Green Tree Python", "Πράσινος δενδρόβιος πύθωνας"),
+    ("Coral Snake", "Κοραλλόφιδο"),
+    ("Basilisk", "Βασιλίσκος"),
+    ("Ouroboros", "Ουροβόρος"),
     ("Number format", "Μορφή αριθμού"),
     ("Remove Page Numbers", "Κατάργηση αριθμών σελίδας"),
     // WordArt
@@ -1694,6 +1702,7 @@ mod tests {
             .chain(rusty_document_writer::pagenum::STYLES.iter().map(|s| s.name))
             .chain(rusty_document_writer::pagenum::Group::ALL.iter().map(|g| g.label()))
             .chain(rusty_document_writer::pagestyle::STYLES.iter().map(|s| s.name))
+            .chain(rusty_document_writer::serpents::KINDS.iter().map(|k| k.1))
             .chain(super::super::settings::ACCENTS.iter().map(|(n, _)| *n))
             .chain(rusty_document_writer::objects::WRAPS.iter().map(|w| w.1))
             .chain(rusty_document_writer::charts::KINDS.iter().map(|k| k.1))

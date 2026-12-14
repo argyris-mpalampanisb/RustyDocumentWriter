@@ -34,6 +34,11 @@ impl BrushTool {
     }
 }
 
+/// An effect's display name (a serpent or a page look).
+fn effect_name(id: &str) -> Option<&'static str> {
+    rusty_document_writer::serpents::KINDS.iter().find(|(k, _)| *k == id).map(|(_, n)| *n).or_else(|| pagestyle::style(id).map(|s| s.name))
+}
+
 /// The yellow of marked areas.
 const MARK: Color32 = Color32::from_rgb(0xF2, 0xC9, 0x3B);
 
@@ -211,11 +216,18 @@ pub fn panel(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
                     let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
                     ui.painter().circle_filled(r.center(), 10.0, if l.effect.is_some() { pal().accent } else { MARK });
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, format!("{}", k + 1), ui_font(11.0), Color32::BLACK);
-                    let current = l.effect.as_deref().and_then(pagestyle::style).map(|s| tr(s.name).to_string()).unwrap_or_else(|| tr("No effect").to_string());
+                    let current = l.effect.as_deref().and_then(effect_name).map(|n| tr(n).to_string()).unwrap_or_else(|| tr("No effect").to_string());
                     egui::ComboBox::from_id_salt(("layer-effect", page, k)).width(170.0).selected_text(current).show_ui(ui, |ui| {
                         if ui.selectable_label(l.effect.is_none(), tr("No effect")).clicked() {
                             cmds.push(Cmd::LayerEffect { page, layer: k, effect: None });
                         }
+                        ui.label(egui::RichText::new(tr("Serpents")).small().strong().color(pal().text_dim));
+                        for (id, name) in rusty_document_writer::serpents::KINDS {
+                            if ui.selectable_label(l.effect.as_deref() == Some(*id), tr(name)).clicked() {
+                                cmds.push(Cmd::LayerEffect { page, layer: k, effect: Some(id) });
+                            }
+                        }
+                        ui.label(egui::RichText::new(tr("Page looks")).small().strong().color(pal().text_dim));
                         for st in pagestyle::STYLES {
                             if ui.selectable_label(l.effect.as_deref() == Some(st.id), tr(st.name)).clicked() {
                                 cmds.push(Cmd::LayerEffect { page, layer: k, effect: Some(st.id) });
