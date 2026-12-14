@@ -152,6 +152,8 @@ pub enum Cmd {
     BrushStroke { page: usize, erase: bool, pts: Vec<(f32, f32)>, size: f32 },
     LayerEffect { page: usize, layer: usize, effect: Option<&'static str> },
     RemoveLayer { page: usize, layer: usize },
+    /// Insert ▸ Page Number ▸ template page number: an ornament layer around this page's number.
+    TemplatePageNumber(&'static str),
     RemovePageStyle,
     Margins(f32, f32, f32, f32),
     Orientation(bool),
@@ -1619,6 +1621,53 @@ impl App {
                 if let Some(pb) = brush_ui::page_box(self, page) {
                     self.checkpoint("paint");
                     self.doc.set_layer_effect(page, layer, effect, &pb);
+                    self.invalidate();
+                }
+            }
+            Cmd::TemplatePageNumber(id) => {
+                self.checkpoint("paint");
+                if !self.doc.has_page_numbers() {
+                    let words = rusty_document_writer::pagenum::Words { page: tr("Page").to_string(), of: tr("of").to_string() };
+                    if let Some(st) = rusty_document_writer::pagenum::style("plain_center") {
+                        self.doc.insert_page_number_with(st, rusty_document_writer::pagenum::Place::Bottom, &words);
+                    }
+                    self.invalidate();
+                }
+                self.ensure_layout();
+                let page = self.locate(&self.caret).map(|(p, _)| p).unwrap_or(0);
+                // Where the number is: the middle of the footer's (or header's) text on this page.
+                let spot = self.layout.as_ref().and_then(|l| l.pages.get(page)).and_then(|pg| {
+                    // A page number is a field: its digits have no caret stops, so use the line's extent.
+                    let hf: Vec<&layout::LineInfo> = pg.lines.iter().filter(|li| matches!(li.story, layout::Story::HeaderFooter(_)) && li.right > li.left + 0.5).collect();
+                    let footer: Vec<&&layout::LineInfo> = hf.iter().filter(|li| li.top > pg.height / 2.0).collect();
+                    let li = footer.last().copied().or(hf.first())?;
+                    // Centre on the digits actually drawn on that line (the line's own extent runs
+                    // to the margin).
+                    let (mut x0, mut x1) = (f32::MAX, f32::MIN);
+                    for it in &pg.items {
+                        if let layout::Item::Glyphs { y, glyphs, chars, size, .. } = it
+                            && *y >= li.top - 0.5
+                            && *y <= li.bottom + 0.5
+                        {
+                            for ((_, gx), ch) in glyphs.iter().zip(chars) {
+                                if ch.is_alphanumeric() {
+                                    x0 = x0.min(*gx);
+                                    x1 = x1.max(*gx + size * 0.55);
+                                }
+                            }
+                        }
+                    }
+                    let x = if x1 > x0 { (x0 + x1) / 2.0 } else { (li.left + li.right) / 2.0 };
+                    Some((x, (li.top + li.bottom) / 2.0))
+                });
+                if let (Some(spot), Some(pb)) = (spot, brush_ui::page_box(self, page)) {
+                    // A new template replaces the page's earlier page-number ornament.
+                    let mut layers = self.doc.page_layers(page);
+                    layers.retain(|l| !l.effect.as_deref().is_some_and(|e| e.starts_with("orn:")));
+                    self.doc.set_page_layers(page, layers, &pb);
+                    let stroke = rusty_document_writer::paint::Stroke { erase: false, r: 28.0, pts: vec![spot] };
+                    let k = self.doc.paint_stroke(page, None, stroke, &pb);
+                    self.doc.set_layer_effect(page, k, Some(id), &pb);
                     self.invalidate();
                 }
             }

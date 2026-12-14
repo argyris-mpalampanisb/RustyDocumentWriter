@@ -103,10 +103,10 @@ pub fn decode(s: &str) -> Vec<Layer> {
 // ---------------------------------------------------------------------------
 // Drawing
 
-/// The look an effect paints, as RGB pixels at `DPI` for the page (cached).
-fn effect_pixels(effect: &str, page: &PageBox) -> std::sync::Arc<image::RgbImage> {
+/// The look an effect paints, as RGB pixels at `dpi` for the page (cached).
+fn effect_pixels(effect: &str, page: &PageBox, dpi: f32) -> std::sync::Arc<image::RgbImage> {
     static CACHE: OnceLock<LookCache> = OnceLock::new();
-    let (w, h) = ((page.w * DPI / 72.0).round().max(1.0) as u32, (page.h * DPI / 72.0).round().max(1.0) as u32);
+    let (w, h) = ((page.w * dpi / 72.0).round().max(1.0) as u32, (page.h * dpi / 72.0).round().max(1.0) as u32);
     let key = (effect.to_string(), w, h);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(img) = cache.lock().expect("paint cache").get(&key) {
@@ -238,8 +238,20 @@ pub fn render(layers: &[Layer], page: &PageBox) -> Option<Rendered> {
     if layers.iter().all(|l| l.effect.is_none()) {
         return None;
     }
-    let (w, h) = px_size(page, DPI);
-    let raw: Vec<Vec<f32>> = layers.iter().map(|l| layer_mask(l, w, h, DPI)).collect();
+    // Small painted areas (ornaments round a page number) get twice the detail.
+    let area: f32 = layers
+        .iter()
+        .flat_map(|l| l.strokes.iter())
+        .filter(|st| !st.erase)
+        .map(|st| {
+            let (x0, x1) = st.pts.iter().fold((f32::MAX, f32::MIN), |m, p| (m.0.min(p.0), m.1.max(p.0)));
+            let (y0, y1) = st.pts.iter().fold((f32::MAX, f32::MIN), |m, p| (m.0.min(p.1), m.1.max(p.1)));
+            (x1 - x0 + 2.0 * st.r) * (y1 - y0 + 2.0 * st.r)
+        })
+        .sum();
+    let dpi = if area < page.w * page.h * 0.2 { DPI * 2.0 } else { DPI };
+    let (w, h) = px_size(page, dpi);
+    let raw: Vec<Vec<f32>> = layers.iter().map(|l| layer_mask(l, w, h, dpi)).collect();
     // What each layer may show: not where a newer layer is.
     let mut free: Vec<Vec<f32>> = Vec::with_capacity(layers.len());
     let mut above = vec![0.0f32; (w * h) as usize];
@@ -260,9 +272,11 @@ pub fn render(layers: &[Layer], page: &PageBox) -> Option<Rendered> {
         .map(|l| {
             let e = l.effect.as_deref()?;
             if crate::serpents::is_serpent(e) {
-                crate::serpents::draw(e, l, page, DPI).map(Paint::Art)
+                crate::serpents::draw(e, l, page, dpi).map(Paint::Art)
+            } else if crate::ornaments::is_ornament(e) {
+                crate::ornaments::draw(e, l, page, dpi).map(Paint::Art)
             } else {
-                Some(Paint::Look(effect_pixels(e, page)))
+                Some(Paint::Look(effect_pixels(e, page, dpi)))
             }
         })
         .collect();
@@ -305,7 +319,7 @@ pub fn render(layers: &[Layer], page: &PageBox) -> Option<Rendered> {
     let crop = image::imageops::crop_imm(&img, minx, miny, maxx - minx + 1, maxy - miny + 1).to_image();
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(crop).write_to(&mut out, image::ImageFormat::Png).expect("png encode");
-    let k = 72.0 / DPI;
+    let k = 72.0 / dpi;
     Some((out.into_inner(), (minx as f32 * k, miny as f32 * k, (maxx - minx + 1) as f32 * k, (maxy - miny + 1) as f32 * k)))
 }
 

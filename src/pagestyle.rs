@@ -293,14 +293,14 @@ pub struct PageBox {
     pub margins: (f32, f32, f32, f32),
 }
 
-fn hash(x: i32, y: i32, seed: u32) -> f32 {
+pub(crate) fn hash(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263) ^ seed.wrapping_mul(2_246_822_519);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     (h ^ (h >> 16)) as f32 / u32::MAX as f32
 }
 
 /// Smooth value noise in 0..1.
-fn noise(x: f32, y: f32, seed: u32) -> f32 {
+pub(crate) fn noise(x: f32, y: f32, seed: u32) -> f32 {
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (x - x0, y - y0);
     let s = |t: f32| t * t * (3.0 - 2.0 * t);
@@ -312,7 +312,7 @@ fn noise(x: f32, y: f32, seed: u32) -> f32 {
 }
 
 /// Fractal noise: `octaves` layers of value noise, base wavelength `scale` pixels.
-fn fbm(x: f32, y: f32, scale: f32, octaves: u32, seed: u32) -> f32 {
+pub(crate) fn fbm(x: f32, y: f32, scale: f32, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut amp, mut norm, mut f) = (0.0, 1.0, 0.0, 1.0 / scale);
     for o in 0..octaves {
         sum += amp * noise(x * f, y * f, seed + o * 101);
@@ -323,7 +323,7 @@ fn fbm(x: f32, y: f32, scale: f32, octaves: u32, seed: u32) -> f32 {
     sum / norm
 }
 
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub(crate) fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
@@ -415,7 +415,7 @@ impl Canvas {
 
 /// A drawing layer at twice the canvas resolution (smooth edges once shrunk), transparent until
 /// painted, laid over the canvas with `composite`. Coordinates are points.
-struct Art {
+pub(crate) struct Art {
     img: image::RgbaImage,
     s: f32,
 }
@@ -425,9 +425,34 @@ impl Art {
         Art { img: image::RgbaImage::new(cv.img.width() * 2, cv.img.height() * 2), s: cv.s * 2.0 }
     }
 
+    /// A transparent layer for a `w`×`h` pixel picture at `s` pixels per point (drawn at twice that).
+    pub(crate) fn blank(w: u32, h: u32, s: f32) -> Art {
+        Art { img: image::RgbaImage::new(w * 2, h * 2), s: s * 2.0 }
+    }
+
+    /// Shrink to `w`×`h` (premultiplied, so edges stay clean) as a transparent picture.
+    pub(crate) fn into_rgba(mut self, w: u32, h: u32) -> image::RgbaImage {
+        for p in self.img.pixels_mut() {
+            let a = p[3] as f32 / 255.0;
+            for i in 0..3 {
+                p[i] = (p[i] as f32 * a).round() as u8;
+            }
+        }
+        let mut small = image::imageops::resize(&self.img, w, h, image::imageops::FilterType::Triangle);
+        for p in small.pixels_mut() {
+            if p[3] > 0 {
+                let a = p[3] as f32 / 255.0;
+                for i in 0..3 {
+                    p[i] = (p[i] as f32 / a).round().min(255.0) as u8;
+                }
+            }
+        }
+        small
+    }
+
     /// Paint one pixel: over what's there, or (`max`) keeping the stronger of the two (strokes
     /// made of overlapping discs then don't darken where the discs overlap).
-    fn plot(&mut self, x: i64, y: i64, c: [u8; 3], a: f32, max: bool) {
+    pub(crate) fn plot(&mut self, x: i64, y: i64, c: [u8; 3], a: f32, max: bool) {
         if x < 0 || y < 0 || x >= self.img.width() as i64 || y >= self.img.height() as i64 || a <= 0.0 {
             return;
         }
@@ -446,7 +471,7 @@ impl Art {
         p[3] = (oa * 255.0).round() as u8;
     }
 
-    fn disc(&mut self, cx: f32, cy: f32, r: f32, c: [u8; 3], a: f32, max: bool) {
+    pub(crate) fn disc(&mut self, cx: f32, cy: f32, r: f32, c: [u8; 3], a: f32, max: bool) {
         let (x, y, rp) = (cx * self.s, cy * self.s, (r * self.s).max(0.5));
         for py in (y - rp - 1.0).floor() as i64..=(y + rp + 1.0).ceil() as i64 {
             for px in (x - rp - 1.0).floor() as i64..=(x + rp + 1.0).ceil() as i64 {
@@ -457,7 +482,7 @@ impl Art {
     }
 
     /// A polyline `w` points wide (round joins and caps).
-    fn stroke(&mut self, pts: &[(f32, f32)], w: f32, c: [u8; 3], a: f32) {
+    pub(crate) fn stroke(&mut self, pts: &[(f32, f32)], w: f32, c: [u8; 3], a: f32) {
         let step = (w * 0.35).max(0.5 / self.s);
         for seg in pts.windows(2) {
             let ((x0, y0), (x1, y1)) = (seg[0], seg[1]);
@@ -470,7 +495,7 @@ impl Art {
     }
 
     /// A polyline narrowing from `w0` to `w1` points (branches).
-    fn taper(&mut self, pts: &[(f32, f32)], w0: f32, w1: f32, c: [u8; 3]) {
+    pub(crate) fn taper(&mut self, pts: &[(f32, f32)], w0: f32, w1: f32, c: [u8; 3]) {
         let n = pts.len().max(2) - 1;
         for (i, seg) in pts.windows(2).enumerate() {
             let w = w0 + (w1 - w0) * i as f32 / n as f32;
@@ -478,8 +503,30 @@ impl Art {
         }
     }
 
+    /// Cut an elliptical window (everything drawn there so far becomes transparent; soft edge).
+    pub(crate) fn cut_ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32) {
+        let (x, y, rxp, ryp) = (cx * self.s, cy * self.s, (rx * self.s).max(1.0), (ry * self.s).max(1.0));
+        for py in (y - ryp - 2.0).floor().max(0.0) as i64..=((y + ryp + 2.0).ceil() as i64).min(self.img.height() as i64 - 1) {
+            for px in (x - rxp - 2.0).floor().max(0.0) as i64..=((x + rxp + 2.0).ceil() as i64).min(self.img.width() as i64 - 1) {
+                let (dx, dy) = ((px as f32 + 0.5 - x) / rxp, (py as f32 + 0.5 - y) / ryp);
+                // Distance to the edge, roughly in pixels.
+                let d = (1.0 - (dx * dx + dy * dy).sqrt()) * rxp.min(ryp);
+                let cov = (d + 0.5).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let p = self.img.get_pixel_mut(px as u32, py as u32);
+                    p[3] = (p[3] as f32 * (1.0 - cov)).round() as u8;
+                }
+            }
+        }
+    }
+
     /// A filled polygon (even-odd rule).
-    fn poly(&mut self, pts: &[(f32, f32)], c: [u8; 3], a: f32) {
+    pub(crate) fn poly(&mut self, pts: &[(f32, f32)], c: [u8; 3], a: f32) {
+        self.poly_with(pts, &|_, _| (c, a));
+    }
+
+    /// A filled polygon (even-odd rule) whose colour depends on the point (points): shading.
+    pub(crate) fn poly_with(&mut self, pts: &[(f32, f32)], f: &dyn Fn(f32, f32) -> ([u8; 3], f32)) {
         if pts.len() < 3 {
             return;
         }
@@ -500,8 +547,24 @@ impl Art {
             for pair in xs.chunks(2) {
                 if let [l, r] = pair {
                     for px in (l.round() as i64).max(minx.floor() as i64)..(r.round() as i64).min(maxx.ceil() as i64 + 1) {
+                        let (c, a) = f((px as f32 + 0.5) / self.s, yc / self.s);
                         self.plot(px, py, c, a, false);
                     }
+                }
+            }
+        }
+    }
+
+    /// A shaded disc (soft edge).
+    pub(crate) fn disc_with(&mut self, cx: f32, cy: f32, r: f32, f: &dyn Fn(f32, f32) -> ([u8; 3], f32)) {
+        let (x, y, rp) = (cx * self.s, cy * self.s, (r * self.s).max(0.5));
+        for py in (y - rp - 1.0).floor() as i64..=(y + rp + 1.0).ceil() as i64 {
+            for px in (x - rp - 1.0).floor() as i64..=(x + rp + 1.0).ceil() as i64 {
+                let d = ((px as f32 + 0.5 - x).powi(2) + (py as f32 + 0.5 - y).powi(2)).sqrt();
+                let cov = (rp + 0.5 - d).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    let (c, a) = f((px as f32 + 0.5) / self.s, (py as f32 + 0.5) / self.s);
+                    self.plot(px, py, c, a * cov, false);
                 }
             }
         }
@@ -528,7 +591,7 @@ impl Art {
 }
 
 /// Points along a cubic Bézier curve.
-fn bezier(c: [(f32, f32); 4], n: usize) -> Vec<(f32, f32)> {
+pub(crate) fn bezier(c: [(f32, f32); 4], n: usize) -> Vec<(f32, f32)> {
     (0..=n)
         .map(|i| {
             let t = i as f32 / n as f32;
@@ -540,7 +603,7 @@ fn bezier(c: [(f32, f32); 4], n: usize) -> Vec<(f32, f32)> {
 }
 
 /// A leaf (or petal) outline from `base` to `tip`, `w` points wide at its widest.
-fn leaf(base: (f32, f32), tip: (f32, f32), w: f32) -> Vec<(f32, f32)> {
+pub(crate) fn leaf(base: (f32, f32), tip: (f32, f32), w: f32) -> Vec<(f32, f32)> {
     let (dx, dy) = (tip.0 - base.0, tip.1 - base.1);
     let len = dx.hypot(dy).max(0.01);
     let (nx, ny) = (-dy / len, dx / len);
@@ -560,7 +623,7 @@ fn leaf(base: (f32, f32), tip: (f32, f32), w: f32) -> Vec<(f32, f32)> {
 }
 
 /// A vine along a Bézier stem with leaves on alternate sides (`seed` varies the leaves).
-fn vine(art: &mut Art, c: [(f32, f32); 4], seed: u32) {
+pub(crate) fn vine(art: &mut Art, c: [(f32, f32); 4], seed: u32) {
     let stem = bezier(c, 48);
     art.taper(&stem, 1.8, 0.6, [0x4F, 0x79, 0x42]);
     let greens = [[0x6B, 0x9A, 0x5B], [0x8D, 0xB2, 0x7A], [0x5A, 0x86, 0x4C]];
@@ -580,7 +643,7 @@ fn vine(art: &mut Art, c: [(f32, f32); 4], seed: u32) {
 }
 
 /// A snow-laden pine: tiers of dark needles, each capped with snow, on a short trunk.
-fn pine(art: &mut Art, x: f32, base: f32, ht: f32) {
+pub(crate) fn pine(art: &mut Art, x: f32, base: f32, ht: f32) {
     let needles = [0x2E, 0x4A, 0x4C];
     let shade = [0x24, 0x3B, 0x3E];
     art.poly(&[(x - ht * 0.03, base), (x + ht * 0.03, base), (x + ht * 0.03, base - ht * 0.14), (x - ht * 0.03, base - ht * 0.14)], [0x4A, 0x36, 0x2A], 1.0);
@@ -638,7 +701,7 @@ fn frosted_tree(art: &mut Art, x: f32, base: f32, ht: f32) {
 }
 
 /// A six-armed snow crystal.
-fn crystal(art: &mut Art, x: f32, y: f32, r: f32) {
+pub(crate) fn crystal(art: &mut Art, x: f32, y: f32, r: f32) {
     let c = [0x8F, 0xB0, 0xD3];
     for k in 0..6 {
         let a = k as f32 * std::f32::consts::TAU / 6.0;
@@ -655,7 +718,7 @@ fn crystal(art: &mut Art, x: f32, y: f32, r: f32) {
 }
 
 /// A five-petal blossom of radius `r` turned by `rot` radians.
-fn flower(art: &mut Art, x: f32, y: f32, r: f32, rot: f32) {
+pub(crate) fn flower(art: &mut Art, x: f32, y: f32, r: f32, rot: f32) {
     for k in 0..5 {
         let a = rot + k as f32 * std::f32::consts::TAU / 5.0;
         let tip = (x + r * a.cos(), y + r * a.sin());

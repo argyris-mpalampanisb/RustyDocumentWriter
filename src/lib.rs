@@ -35,6 +35,7 @@ pub mod pagenum;
 pub mod pagestyle;
 pub mod paint;
 pub mod serpents;
+pub mod ornaments;
 pub mod chapters;
 pub mod pdf;
 pub mod print;

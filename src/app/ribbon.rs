@@ -2092,6 +2092,17 @@ fn page_number_menu(app: &App, r: &Response, cmds: &mut Vec<Cmd>) {
             }
         });
         ui.separator();
+        // Ornament art around the number on this page only (a Styling Brush layer).
+        ui.label(egui::RichText::new(tr("Template page number (this page)")).size(11.5).color(pal().text_dim));
+        ui.horizontal_wrapped(|ui| {
+            for (id, name, group) in rusty_document_writer::ornaments::KINDS {
+                if *group == "Page number ornaments" && ui.button(tr(name)).clicked() {
+                    cmds.push(Cmd::TemplatePageNumber(id));
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
         ui.label(egui::RichText::new(tr("Number format")).size(11.5).color(pal().text_dim));
         let cur = app.doc.page_number_format();
         ui.horizontal_wrapped(|ui| {

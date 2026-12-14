@@ -430,6 +430,23 @@ pub const EL: &[(&str, &str)] = &[
     ("Coral Snake", "Κοραλλόφιδο"),
     ("Basilisk", "Βασιλίσκος"),
     ("Ouroboros", "Ουροβόρος"),
+    ("Icicles", "Παγάκια"),
+    ("Clockwork Frame", "Πλαίσιο με γρανάζια"),
+    ("Vine Frame", "Πλαίσιο με κληματαριά"),
+    ("Abstract Frame", "Αφηρημένο πλαίσιο"),
+    ("Gear", "Γρανάζι"),
+    ("Clock Face", "Καντράν ρολογιού"),
+    ("Compass Rose", "Ανεμολόγιο"),
+    ("Key", "Κλειδί"),
+    ("Owl", "Κουκουβάγια"),
+    ("Cat and Moon", "Γάτα και φεγγάρι"),
+    ("Swirl", "Έλικας"),
+    ("Ribbon Banner", "Κορδέλα"),
+    ("Ouroboros Ring", "Δαχτυλίδι Ουροβόρου"),
+    ("Basilisk Ring", "Δαχτυλίδι Βασιλίσκου"),
+    ("Frames", "Πλαίσια"),
+    ("Page number ornaments", "Στολίδια αριθμού σελίδας"),
+    ("Template page number (this page)", "Αριθμός σελίδας με πρότυπο (αυτή η σελίδα)"),
     ("Number format", "Μορφή αριθμού"),
     ("Remove Page Numbers", "Κατάργηση αριθμών σελίδας"),
     // WordArt
@@ -1703,6 +1720,8 @@ mod tests {
             .chain(rusty_document_writer::pagenum::Group::ALL.iter().map(|g| g.label()))
             .chain(rusty_document_writer::pagestyle::STYLES.iter().map(|s| s.name))
             .chain(rusty_document_writer::serpents::KINDS.iter().map(|k| k.1))
+            .chain(rusty_document_writer::ornaments::KINDS.iter().map(|k| k.1))
+            .chain(rusty_document_writer::ornaments::GROUPS)
             .chain(super::super::settings::ACCENTS.iter().map(|(n, _)| *n))
             .chain(rusty_document_writer::objects::WRAPS.iter().map(|w| w.1))
             .chain(rusty_document_writer::charts::KINDS.iter().map(|k| k.1))

@@ -36,7 +36,12 @@ impl BrushTool {
 
 /// An effect's display name (a serpent or a page look).
 fn effect_name(id: &str) -> Option<&'static str> {
-    rusty_document_writer::serpents::KINDS.iter().find(|(k, _)| *k == id).map(|(_, n)| *n).or_else(|| pagestyle::style(id).map(|s| s.name))
+    rusty_document_writer::serpents::KINDS
+        .iter()
+        .find(|(k, _)| *k == id)
+        .map(|(_, n)| *n)
+        .or_else(|| rusty_document_writer::ornaments::name(id))
+        .or_else(|| pagestyle::style(id).map(|s| s.name))
 }
 
 /// The yellow of marked areas.
@@ -225,6 +230,14 @@ pub fn panel(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) {
                         for (id, name) in rusty_document_writer::serpents::KINDS {
                             if ui.selectable_label(l.effect.as_deref() == Some(*id), tr(name)).clicked() {
                                 cmds.push(Cmd::LayerEffect { page, layer: k, effect: Some(id) });
+                            }
+                        }
+                        for group in rusty_document_writer::ornaments::GROUPS {
+                            ui.label(egui::RichText::new(tr(group)).small().strong().color(pal().text_dim));
+                            for (id, name, _) in rusty_document_writer::ornaments::KINDS.iter().filter(|k| k.2 == group) {
+                                if ui.selectable_label(l.effect.as_deref() == Some(*id), tr(name)).clicked() {
+                                    cmds.push(Cmd::LayerEffect { page, layer: k, effect: Some(id) });
+                                }
                             }
                         }
                         ui.label(egui::RichText::new(tr("Page looks")).small().strong().color(pal().text_dim));

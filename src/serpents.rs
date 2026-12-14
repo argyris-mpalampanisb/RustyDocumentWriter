@@ -87,7 +87,7 @@ fn kind(effect: &str) -> Option<Kind> {
         "python" => Kind::Python,
         "tree_python" => Kind::TreePython,
         "coral" => Kind::Coral,
-        "basilisk" => Kind::Basilisk,
+        "basilisk" | "basilisk_ring" => Kind::Basilisk,
         "ouroboros" => Kind::Ouroboros,
         _ => return None,
     })
@@ -272,12 +272,12 @@ fn path_len(p: &[(f32, f32)]) -> f32 {
 }
 
 /// The serpent's spine (pixels, tail first) and half-width, from the layer's strokes.
-fn spine(k: Kind, layer: &Layer, s: f32) -> Option<(Vec<(f32, f32)>, f32)> {
+fn spine(ring: bool, layer: &Layer, s: f32) -> Option<(Vec<(f32, f32)>, f32)> {
     let paint: Vec<&crate::paint::Stroke> = layer.strokes.iter().filter(|st| !st.erase).collect();
     let longest = paint.iter().max_by(|a, b| path_len(&a.pts).total_cmp(&path_len(&b.pts)))?;
     let r = longest.r * s;
     let pts: Vec<(f32, f32)> = longest.pts.iter().map(|(x, y)| (x * s, y * s)).collect();
-    if k == Kind::Ouroboros {
+    if ring {
         // A ring in the painted area's bounds.
         let all: Vec<(f32, f32)> = paint.iter().flat_map(|st| st.pts.iter().map(|(x, y)| (x * s, y * s))).collect();
         let (minx, maxx) = all.iter().fold((f32::MAX, f32::MIN), |m, p| (m.0.min(p.0), m.1.max(p.0)));
@@ -349,7 +349,7 @@ pub fn draw(effect: &str, layer: &Layer, page: &PageBox, dpi: f32) -> Option<ima
     let k = kind(effect)?;
     let s = dpi / 72.0;
     let (w, h) = ((page.w * s).round().max(1.0) as u32, (page.h * s).round().max(1.0) as u32);
-    let (sp, hw) = spine(k, layer, s)?;
+    let (sp, hw) = spine(k == Kind::Ouroboros || effect.ends_with("_ring"), layer, s)?;
     if sp.len() < 3 {
         return None;
     }
@@ -501,7 +501,7 @@ pub fn draw(effect: &str, layer: &Layer, page: &PageBox, dpi: f32) -> Option<ima
 }
 
 /// A separable box blur of radius `r` pixels.
-fn box_blur(src: &[f32], w: u32, h: u32, r: usize) -> Vec<f32> {
+pub(crate) fn box_blur(src: &[f32], w: u32, h: u32, r: usize) -> Vec<f32> {
     let (w, h) = (w as usize, h as usize);
     let pass = |src: &[f32], stride: usize, step: usize, count: usize, len: usize| -> Vec<f32> {
         let mut out = vec![0.0f32; src.len()];
