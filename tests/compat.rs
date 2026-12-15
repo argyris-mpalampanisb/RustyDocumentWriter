@@ -121,3 +121,43 @@ fn turned_wordart_reflection_turns_with_the_text() {
     assert!(h0 > 0.0 && w0 > h0, "flat WordArt is wide: {w0} x {h0}");
     assert!((w1 - h0).abs() <= h0 * 0.12 && (h1 - w0).abs() <= w0 * 0.08, "turned ink {w1} x {h1}, flat {w0} x {h0}");
 }
+
+/// In a section with columns, the part of a paragraph that moves on to the next column or page
+/// is placed in that column: no two lines of a page overlap, and every line lies inside one of
+/// the page's columns. (Its x used to stay the column the paragraph started in, so it was
+/// drawn over the other column's text.)
+#[test]
+fn split_paragraphs_move_to_the_next_column() {
+    let fonts = FontDb::load_system();
+    let mut doc = Document::new_blank();
+    edit::set_columns(&mut doc.final_sectpr, 2);
+    let mut at = edit::start_of_doc(&doc);
+    for i in 0..30 {
+        let words = 20 + (i * 7) % 45;
+        let text: Vec<String> = (0..words).map(|w| format!("word{}", (w * 13 + i) % 97)).collect();
+        at = edit::insert_text(&mut doc, &at, &text.join(" "), None);
+        at = edit::split_paragraph(&mut doc, &at);
+    }
+    let layout = layout_document(&doc, &fonts, &LayoutOptions::default());
+    assert!(layout.pages.len() >= 3, "the test needs several pages");
+    let mut split_seen = 0;
+    for (pi, page) in layout.pages.iter().enumerate() {
+        let lines: Vec<_> = page.lines.iter().filter(|l| l.story == rusty_document_writer::layout::Story::Body && l.right > l.left).collect();
+        // The two column bands, from the page width and margins.
+        let mid = page.width / 2.0;
+        for l in &lines {
+            assert!(l.right <= mid + 1.0 || l.left >= mid - 1.0, "page {}: line {:?} straddles the columns ({:.1}..{:.1})", pi + 1, l.path, l.left, l.right);
+            if l.start > 0 && l.top <= page.margins.0 + 1.0 {
+                split_seen += 1;
+            }
+        }
+        for (i, a) in lines.iter().enumerate() {
+            for b in &lines[i + 1..] {
+                let x = a.left < b.right - 0.5 && b.left < a.right - 0.5;
+                let y = a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+                assert!(!(x && y), "page {}: lines of {:?} and {:?} overlap", pi + 1, a.path, b.path);
+            }
+        }
+    }
+    assert!(split_seen > 0, "no paragraph was split across a column top");
+}
