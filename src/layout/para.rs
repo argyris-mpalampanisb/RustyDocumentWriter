@@ -1789,6 +1789,14 @@ pub fn emit_obj(ctx: &Ctx, obj: &DrawingObj, x: f32, y: f32, items: &mut Vec<Ite
                     // WordArt Transform: the text fills the box along the preset's path or envelope.
                     super::warp::apply(&mut fr.items, (x + insets[0], y + insets[1], inner_w, inner_h.max(1.0)), warp);
                 }
+                // A turned shape turns its text with it (flipping doesn't mirror text; a
+                // vertical flip turns it upside down, as in Word).
+                let turn = obj.rot + if obj.flip.1 { 180.0 } else { 0.0 };
+                if turn.rem_euclid(360.0).abs() >= 0.01 {
+                    for it in &mut fr.items {
+                        it.rotate_about(cx, cy, turn);
+                    }
+                }
                 items.extend(fr.items);
             }
         }

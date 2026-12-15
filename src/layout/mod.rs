@@ -130,6 +130,57 @@ impl Item {
         }
     }
 
+    /// Turn the item `deg` degrees clockwise about (cx, cy): the text of a rotated shape
+    /// (text box, WordArt). Glyphs go through per-glyph matrices (`TextFx::warp`), rectangles
+    /// become polygons.
+    pub fn rotate_about(&mut self, cx: f32, cy: f32, deg: f32) {
+        if deg.rem_euclid(360.0).abs() < 0.01 {
+            return;
+        }
+        let (sn, cs) = deg.to_radians().sin_cos();
+        let turn = |(px, py): (f32, f32)| {
+            let (dx, dy) = (px - cx, py - cy);
+            (cx + dx * cs - dy * sn, cy + dx * sn + dy * cs)
+        };
+        // R ∘ m for an affine matrix (a, b, c, d, e, f).
+        let compose = |m: &[f32; 6]| {
+            let (e, f) = turn((m[4], m[5]));
+            [m[0] * cs - m[1] * sn, m[0] * sn + m[1] * cs, m[2] * cs - m[3] * sn, m[2] * sn + m[3] * cs, e, f]
+        };
+        match self {
+            Item::Glyphs { y, glyphs, scale_x, synth_italic, fx, .. } => {
+                let mats: Vec<[f32; 6]> = match &fx.warp {
+                    Some(w) => w.iter().map(compose).collect(),
+                    None => {
+                        // Glyph space (lx, ly) -> (gx + sx*(lx - k*ly), y + ly), as warp::apply.
+                        let k = if *synth_italic { 0.2 } else { 0.0 };
+                        glyphs.iter().map(|(_, gx)| compose(&[*scale_x, 0.0, -k * *scale_x, 1.0, *gx, *y])).collect()
+                    }
+                };
+                fx.warp = Some(Arc::new(mats));
+            }
+            Item::Rect { x, y, w, h, color } => {
+                let pts = [(*x, *y), (*x + *w, *y), (*x + *w, *y + *h), (*x, *y + *h)].into_iter().map(turn).collect();
+                *self = Item::Path { pts, closed: true, fill: Some(*color), stroke: None };
+            }
+            Item::Path { pts, .. } => {
+                for p in pts.iter_mut() {
+                    *p = turn(*p);
+                }
+            }
+            Item::Image { x, y, w, h, rot, .. } => {
+                let (nx, ny) = turn((*x + *w / 2.0, *y + *h / 2.0));
+                (*x, *y) = (nx - *w / 2.0, ny - *h / 2.0);
+                *rot += deg;
+            }
+            Item::Placeholder { x, y, w, h, .. } => {
+                let (nx, ny) = turn((*x + *w / 2.0, *y + *h / 2.0));
+                (*x, *y) = (nx - *w / 2.0, ny - *h / 2.0);
+            }
+            Item::TextArt { m, .. } => *m = compose(m),
+        }
+    }
+
     /// Page-space bounding box (x0, y0, x1, y1) of a text-art item.
     pub fn text_art_bounds(&self) -> Option<(f32, f32, f32, f32)> {
         let Item::TextArt { size, glyphs, m, .. } = self else { return None };
