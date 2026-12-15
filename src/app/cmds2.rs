@@ -26,7 +26,11 @@ fn read_only(cmd: &Cmd) -> bool {
             | Cmd::Copy
             | Cmd::ShowMarks
             | Cmd::Find
+            | Cmd::FindAdvanced
+            | Cmd::GoToDialog
             | Cmd::SelectAll
+            | Cmd::SelectObjects
+            | Cmd::SelectParagraph
             | Cmd::Zoom(_)
             | Cmd::ZoomOnePage
             | Cmd::ZoomPageWidth

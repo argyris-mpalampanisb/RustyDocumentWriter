@@ -1,6 +1,7 @@
 //! Inserts one WordArt per built-in style, each followed by body text so the
 //! top-and-bottom wrapping is visible, then one per Transform preset (`--transforms` for only
-//! those; `--header` adds one to the page header): `cargo run --example make_wordart -- out.docx [--transforms] [--header]`
+//! those; `--header` adds one to the page header; `--rotate DEG` turns every body WordArt):
+//! `cargo run --example make_wordart -- out.docx [--transforms] [--header] [--rotate DEG]`
 
 use rusty_document_writer::document::Document;
 use rusty_document_writer::edit;
@@ -27,6 +28,13 @@ fn main() {
         at = edit::insert_item(&mut doc, &at, wordart::run_item(&art, &fonts, id, None), None);
         at = edit::insert_text(&mut doc, &at, &format!("{prst}: body text below."), None);
         at = edit::split_paragraph(&mut doc, &at);
+    }
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(deg) = args.iter().position(|a| a == "--rotate").and_then(|i| args.get(i + 1)).and_then(|v| v.parse::<f32>().ok()) {
+        // Each body WordArt starts its own paragraph.
+        for p in 0..doc.body.len() {
+            doc.transform_object(&[p], 0, Some(deg), None, None);
+        }
     }
     if std::env::args().any(|a| a == "--header") {
         let rid = doc.header_to_edit(false);

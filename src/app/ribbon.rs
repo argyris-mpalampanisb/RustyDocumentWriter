@@ -1123,9 +1123,27 @@ fn swatch(ui: &mut Ui, hex: &str) -> bool {
 
 fn home(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     group(ui, "Clipboard", |ui| {
-        if big(ui, Icon::Paste, "Paste", true, true).clicked() {
+        // Split button: the icon pastes, the label with its arrow opens Paste Options.
+        let r = big(ui, Icon::Paste, "Paste", true, true);
+        let on_arrow = r.interact_pointer_pos().or(r.hover_pos()).is_some_and(|p| p.y > r.rect.center().y);
+        if r.clicked() && !on_arrow {
             cmds.push(Cmd::Paste);
         }
+        egui::Popup::from_response(&r).open_memory((r.clicked() && on_arrow).then_some(egui::SetOpenCommand::Toggle)).show(|ui| {
+            use rusty_document_writer::clipboard::PasteMode;
+            ui.set_min_width(250.0);
+            ui.label(egui::RichText::new(tr("Paste Options:")).size(11.5).strong().color(pal().text_dim));
+            for (mode, label, tip) in [
+                (PasteMode::KeepSource, "Keep Source Formatting", "Paste with the formatting it was copied with (Ctrl+V)"),
+                (PasteMode::Merge, "Merge Formatting", "Take the formatting where it lands; keep bold, italic and underline"),
+                (PasteMode::TextOnly, "Keep Text Only", "Paste plain text (Ctrl+Shift+V)"),
+            ] {
+                if ui.button(tr(label)).on_hover_text(tr(tip)).clicked() {
+                    cmds.push(Cmd::PasteAs(mode));
+                    ui.close();
+                }
+            }
+        });
         column(ui, |ui| {
             if icon_btn(ui, Icon::Cut, "Cut (Ctrl+X)", false, false).clicked() {
                 cmds.push(Cmd::Cut);
@@ -1396,15 +1414,34 @@ fn home(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     });
     group(ui, "Editing", |ui| {
         column(ui, |ui| {
-            if small(ui, Icon::Find, "Find", true, true).clicked() {
+            // Split buttons: the left part does the obvious thing, the arrow opens the menu.
+            let r = small(ui, Icon::Find, "Find", true, true);
+            let on_arrow = r.interact_pointer_pos().or(r.hover_pos()).is_some_and(|p| p.x > r.rect.right() - 14.0);
+            if r.clicked() && !on_arrow {
                 cmds.push(Cmd::Find);
             }
+            egui::Popup::from_response(&r).open_memory((r.clicked() && on_arrow).then_some(egui::SetOpenCommand::Toggle)).show(|ui| {
+                ui.set_min_width(200.0);
+                for (cmd, label) in [(Cmd::Find, "Find... (Ctrl+F)"), (Cmd::FindAdvanced, "Advanced Find..."), (Cmd::GoToDialog, "Go To... (Ctrl+G)")] {
+                    if ui.button(tr(label)).clicked() {
+                        cmds.push(cmd);
+                        ui.close();
+                    }
+                }
+            });
             if small(ui, Icon::Replace, "Replace", false, true).clicked() {
                 cmds.push(Cmd::Find);
             }
-            if small(ui, Icon::Select, "Select", true, true).clicked() {
-                cmds.push(Cmd::SelectAll);
-            }
+            let r = small(ui, Icon::Select, "Select", true, true);
+            egui::Popup::from_toggle_button_response(&r).show(|ui| {
+                ui.set_min_width(200.0);
+                for (cmd, label) in [(Cmd::SelectAll, "Select All (Ctrl+A)"), (Cmd::SelectObjects, "Select Objects"), (Cmd::SelectParagraph, "Select Paragraph")] {
+                    if ui.button(tr(label)).clicked() {
+                        cmds.push(cmd);
+                        ui.close();
+                    }
+                }
+            });
         });
     });
 }
