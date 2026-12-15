@@ -139,3 +139,17 @@ fn only_our_own_clipboard_text_pastes_formatted() {
     assert!(clipboard::matching("BOLD").is_some());
     assert!(clipboard::matching("something another program copied").is_none());
 }
+
+#[test]
+fn a_copy_of_only_a_picture_still_has_clipboard_text() {
+    let mut doc = sample();
+    let rid = doc.add_image(vec![1, 2, 3], "png");
+    let id = doc.next_drawing_id();
+    edit::insert_item(&mut doc, &Pos::body(vec![1], 0), RunItem::Drawing(edit::image_drawing(&rid, 10.0, 10.0, id, "Pic")), None);
+    // Plain text drops pictures, and empty text never reaches the system clipboard.
+    let f = doc.copy_fragment(&Pos::body(vec![1], 0), &Pos::body(vec![1], 1));
+    assert_eq!(f.text, clipboard::OBJECT_TEXT);
+    let o = doc.copy_object(&rusty_document_writer::layout::Story::Body, &[1], 0).expect("object copy");
+    assert_eq!(o.text, clipboard::OBJECT_TEXT);
+    assert_eq!(o.images.len(), 1);
+}

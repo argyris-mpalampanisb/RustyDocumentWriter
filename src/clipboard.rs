@@ -43,6 +43,9 @@ pub struct Fragment {
 
 static CLIP: Mutex<Option<Fragment>> = Mutex::new(None);
 
+/// What goes on the system clipboard for a copy of objects only (the object replacement character).
+pub const OBJECT_TEXT: &str = "\u{FFFC}";
+
 /// Remember a copy (the caller puts `f.text` on the system clipboard).
 pub fn set(f: Fragment) {
     if let Ok(mut c) = CLIP.lock() {
@@ -183,7 +186,7 @@ impl Document {
     /// A formatted copy of the selection a..b.
     pub fn copy_fragment(&self, a: &Pos, b: &Pos) -> Fragment {
         let (a, b) = if a.cmp_doc(b) == Ordering::Greater { (b.clone(), a.clone()) } else { (a.clone(), b.clone()) };
-        let text = edit::selected_text(self, &a, &b);
+        let mut text = edit::selected_text(self, &a, &b);
         let same_container = a.story == b.story && a.path.len() == b.path.len() && a.path[..a.path.len() - 1] == b.path[..b.path.len() - 1];
         let mut blocks = Vec::new();
         let mut whole_first = false;
@@ -212,6 +215,11 @@ impl Document {
                 whole_first = a.off == 0;
             }
         }
+        // Only pictures or shapes selected: their plain text is empty, and an empty text never
+        // reaches the system clipboard, so the paste couldn't be matched with this copy.
+        if text.is_empty() && a != b {
+            text = OBJECT_TEXT.into();
+        }
         self.fragment_of(blocks, &a.story, text, whole_first)
     }
 
@@ -220,7 +228,7 @@ impl Document {
         let p = edit::blocks_ref(self, story).and_then(|bl| edit::para_in(bl, path))?;
         let mut one = p.slice(off, off + 1);
         one.ppr = None;
-        Some(self.fragment_of(vec![Block::Paragraph(one)], story, "\u{FFFC}".into(), false))
+        Some(self.fragment_of(vec![Block::Paragraph(one)], story, OBJECT_TEXT.into(), false))
     }
 
     fn fragment_of(&self, mut blocks: Vec<Block>, story: &Story, text: String, whole_first: bool) -> Fragment {

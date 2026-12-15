@@ -914,11 +914,13 @@ impl App {
     /// system clipboard, the formatted copy stays in the app (`clipboard`).
     fn copy_to_clipboard(&mut self, ctx: &egui::Context) {
         use rusty_document_writer::clipboard;
-        let frag = if self.has_sel() {
+        // A selected object wins: the click that selected it can leave a caret selection
+        // around its anchor.
+        let frag = if let Some((path, off)) = self.sel_obj.clone() {
+            self.doc.copy_object(&Story::Body, &path, off)
+        } else if self.has_sel() {
             let (a, b) = self.sel();
             Some(self.doc.copy_fragment(&a, &b))
-        } else if let Some((path, off)) = self.sel_obj.clone() {
-            self.doc.copy_object(&Story::Body, &path, off)
         } else {
             None
         };
@@ -937,7 +939,7 @@ impl App {
         let Some(frag) = frag else {
             let t = text.replace("\r\n", "\n").replace('\r', "\n");
             // A copied object has no text of its own.
-            if t != "\u{FFFC}" {
+            if t != clipboard::OBJECT_TEXT {
                 self.type_text(&t);
             }
             return;

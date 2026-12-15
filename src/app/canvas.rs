@@ -422,9 +422,7 @@ fn handle_keys(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>, page_h_pt: f32) 
             Event::Copy => cmds.push(Cmd::Copy),
             Event::Cut => cmds.push(Cmd::Cut),
             Event::Paste(t) => {
-                // Ctrl+Shift+V: paste plain text.
-                let text_only = ui.input(|i| i.modifiers.shift);
-                app.paste_text(&t, text_only);
+                app.paste_text(&t, false);
                 consumed = true;
             }
             Event::Key { key: Key::Delete | Key::Backspace, pressed: true, .. } if app.sel_obj.is_some() => {
@@ -563,6 +561,8 @@ fn handle_keys(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>, page_h_pt: f32) 
                     _ if ctrl => {
                         match key {
                             Key::A if shift => cmds.push(Cmd::Effect("w:caps")),
+                            // egui only turns Ctrl+V (no other modifier) into a paste event.
+                            Key::V if shift => cmds.push(Cmd::PasteAs(rusty_document_writer::clipboard::PasteMode::TextOnly)),
                             Key::A => cmds.push(Cmd::SelectAll),
                             Key::B => cmds.push(Cmd::Toggle("w:b")),
                             Key::I => cmds.push(Cmd::Toggle("w:i")),
