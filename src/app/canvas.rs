@@ -422,7 +422,9 @@ fn handle_keys(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>, page_h_pt: f32) 
             Event::Copy => cmds.push(Cmd::Copy),
             Event::Cut => cmds.push(Cmd::Cut),
             Event::Paste(t) => {
-                app.type_text(&t.replace("\r\n", "\n").replace('\r', "\n"));
+                // Ctrl+Shift+V: paste plain text.
+                let text_only = ui.input(|i| i.modifiers.shift);
+                app.paste_text(&t, text_only);
                 consumed = true;
             }
             Event::Key { key: Key::Delete | Key::Backspace, pressed: true, .. } if app.sel_obj.is_some() => {
