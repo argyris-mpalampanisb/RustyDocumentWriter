@@ -161,3 +161,29 @@ fn split_paragraphs_move_to_the_next_column() {
     }
     assert!(split_seen > 0, "no paragraph was split across a column top");
 }
+
+/// Pictures and WordArt in table cells are page objects like body ones, so they can be
+/// clicked, selected, copied and deleted (they weren't registered at all).
+#[test]
+fn objects_in_table_cells_can_be_selected() {
+    use rusty_document_writer::wordart::{self, WordArt};
+    let fonts = FontDb::load_system();
+    let mut doc = Document::new_blank();
+    let at = edit::start_of_doc(&doc);
+    edit::insert_block_at(&mut doc, &at, Block::Table(edit::new_table(1, 2, 8000)));
+    let t = doc.body.iter().position(|b| matches!(b, Block::Table(_))).expect("table");
+    let cell = |c: usize| edit::Pos::body(vec![t, 0, c, 0], 0);
+    let rid = doc.add_image(vec![0x89, b'P', b'N', b'G'], "png");
+    let id = doc.next_drawing_id();
+    edit::insert_item(&mut doc, &cell(0), RunItem::Drawing(edit::image_drawing(&rid, 40.0, 30.0, id, "Pic")), None);
+    let id = doc.next_drawing_id();
+    let art = WordArt { style: 1, text: "Cell".into(), font: "Arial".into(), size: 24.0, ..Default::default() };
+    edit::insert_item(&mut doc, &cell(1), wordart::run_item(&art, &fonts, id, None), None);
+    let layout = layout_document(&doc, &fonts, &LayoutOptions::default());
+    let objs = &layout.pages[0].objects;
+    assert!(objs.iter().any(|o| o.path == vec![t, 0, 0, 0] && o.off == 0 && o.inline), "inline picture in a cell: {:?}", objs.iter().map(|o| (&o.path, o.off)).collect::<Vec<_>>());
+    assert!(objs.iter().any(|o| o.path == vec![t, 0, 1, 0] && o.off == 0 && !o.inline), "WordArt in a cell");
+    // And they're where the cells are: inside the table, not at the page origin.
+    let pic = objs.iter().find(|o| o.path == vec![t, 0, 0, 0]).unwrap();
+    assert!(pic.x >= layout.pages[0].margins.3 - 1.0 && pic.y >= layout.pages[0].margins.0 - 1.0, "picture at {:.1},{:.1}", pic.x, pic.y);
+}
