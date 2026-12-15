@@ -422,7 +422,7 @@ fn handle_keys(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>, page_h_pt: f32) 
             Event::Copy => cmds.push(Cmd::Copy),
             Event::Cut => cmds.push(Cmd::Cut),
             Event::Paste(t) => {
-                app.type_text(&t.replace("\r\n", "\n").replace('\r', "\n"));
+                app.paste_text(&t, false);
                 consumed = true;
             }
             Event::Key { key: Key::Delete | Key::Backspace, pressed: true, .. } if app.sel_obj.is_some() => {
@@ -438,8 +438,14 @@ fn handle_keys(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>, page_h_pt: f32) 
             }
             Event::Key { key, pressed: true, modifiers: m, .. } => {
                 consumed = true;
-                // Typing or moving the caret leaves object selection.
-                if !matches!(key, Key::Escape) && !m.command {
+                // Typing or moving the caret leaves object selection. A modifier key on its own
+                // doesn't: egui reports Ctrl/Shift/Alt as keys too, before their modifier state is
+                // set, and Ctrl+C, Ctrl+X or Ctrl+click on the selected object start with them.
+                let modifier_key = matches!(
+                    key,
+                    Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight | Key::SuperLeft | Key::SuperRight
+                );
+                if !matches!(key, Key::Escape) && !m.command && !modifier_key {
                     app.sel_obj = None;
                     app.multi_sel.clear();
                 }
@@ -561,6 +567,8 @@ fn handle_keys(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>, page_h_pt: f32) 
                     _ if ctrl => {
                         match key {
                             Key::A if shift => cmds.push(Cmd::Effect("w:caps")),
+                            // egui only turns Ctrl+V (no other modifier) into a paste event.
+                            Key::V if shift => cmds.push(Cmd::PasteAs(rusty_document_writer::clipboard::PasteMode::TextOnly)),
                             Key::A => cmds.push(Cmd::SelectAll),
                             Key::B => cmds.push(Cmd::Toggle("w:b")),
                             Key::I => cmds.push(Cmd::Toggle("w:i")),

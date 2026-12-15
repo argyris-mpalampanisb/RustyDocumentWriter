@@ -261,6 +261,13 @@ pub const EL: &[(&str, &str)] = &[
     // Home: Clipboard, Font
     ("Clipboard", "Πρόχειρο"),
     ("Paste", "Επικόλληση"),
+    ("Paste Options:", "Επιλογές επικόλλησης:"),
+    ("Keep Source Formatting", "Διατήρηση μορφοποίησης προέλευσης"),
+    ("Merge Formatting", "Συγχώνευση μορφοποίησης"),
+    ("Keep Text Only", "Διατήρηση μόνο κειμένου"),
+    ("Paste with the formatting it was copied with (Ctrl+V)", "Επικόλληση με τη μορφοποίηση που είχε κατά την αντιγραφή (Ctrl+V)"),
+    ("Take the formatting where it lands; keep bold, italic and underline", "Παίρνει τη μορφοποίηση του σημείου επικόλλησης· κρατά έντονα, πλάγια και υπογράμμιση"),
+    ("Paste plain text (Ctrl+Shift+V)", "Επικόλληση απλού κειμένου (Ctrl+Shift+V)"),
     ("Cut (Ctrl+X)", "Αποκοπή (Ctrl+X)"),
     ("Copy (Ctrl+C)", "Αντιγραφή (Ctrl+C)"),
     ("Format Painter", "Πινέλο μορφοποίησης"),

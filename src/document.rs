@@ -674,6 +674,12 @@ impl Document {
 
     /// Add an image part referenced from the main document; returns rId.
     pub fn add_image(&mut self, bytes: Vec<u8>, ext: &str) -> String {
+        let main = self.main_part.clone();
+        self.add_image_to(&main, bytes, ext)
+    }
+
+    /// Add an image part referenced from `part` (the main document, a header...); returns rId.
+    pub fn add_image_to(&mut self, part: &str, bytes: Vec<u8>, ext: &str) -> String {
         let ext = ext.to_ascii_lowercase();
         let ct = match ext.as_str() {
             "png" => "image/png",
@@ -687,9 +693,8 @@ impl Document {
         self.package.set(&path, bytes.clone());
         self.package.ensure_default_content_type(&ext, ct);
         let target = path.trim_start_matches("word/").to_string();
-        let main = self.main_part.clone();
-        let rid = self.package.add_rel(&main, opc::REL_IMAGE, &target, false);
-        self.rel_targets.insert((main, rid.clone()), (path.clone(), false));
+        let rid = self.package.add_rel(part, opc::REL_IMAGE, &target, false);
+        self.rel_targets.insert((part.to_string(), rid.clone()), (path.clone(), false));
         self.images.insert(path, Arc::new(bytes));
         rid
     }

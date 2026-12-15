@@ -327,7 +327,12 @@ fn draw_border(items: &mut Vec<Item>, b: &Option<Border>, x: f32, y: f32, w: f32
 }
 
 /// Draw a row at (x0, y). `heights` provides heights of subsequent rows for vertical merges.
-/// `objects`: where header/footer objects of the cells go (tables laid out as a fragment).
+/// Objects in a body table's cells become clickable page objects, like body ones.
+fn add_body_objects(page: &mut super::Page, objs: Vec<(super::Story, super::PageObject, bool)>) {
+    page.objects.extend(objs.into_iter().filter(|(s, _, _)| *s == super::Story::Body).map(|(_, o, _)| o));
+}
+
+/// `objects`: where the cells' objects go (selectable, double-click to edit WordArt).
 #[allow(clippy::too_many_arguments)]
 fn draw_row(row: &RowBox, grid: &Grid, x0: f32, y: f32, following: &[f32], items: &mut Vec<Item>, lines: &mut Vec<super::LineInfo>, floats: &mut Vec<(Item, bool)>, mut objects: Option<&mut Vec<(super::Story, super::PageObject, bool)>>) {
     let mut borders = Vec::new();
@@ -506,7 +511,9 @@ pub fn place_table(flow: &mut Flow, t: &Table, path: Vec<usize>) {
                 let y = flow.y;
                 let page = flow.pages.last_mut().unwrap();
                 let mut fl = Vec::new();
-                draw_row(h, &grid, x0, y, &[], &mut page.items, &mut page.lines, &mut fl, None);
+                let mut objs = Vec::new();
+                draw_row(h, &grid, x0, y, &[], &mut page.items, &mut page.lines, &mut fl, Some(&mut objs));
+                add_body_objects(page, objs);
                 flow.y += h.height;
             }
             on_new_page = false;
@@ -533,7 +540,9 @@ pub fn place_table(flow: &mut Flow, t: &Table, path: Vec<usize>) {
                     let y = flow.y;
                     let page = flow.pages.last_mut().unwrap();
                     let mut fl = Vec::new();
-                    draw_row(&row, &grid, x0, y, &[], &mut page.items, &mut page.lines, &mut fl, None);
+                    let mut objs = Vec::new();
+                    draw_row(&row, &grid, x0, y, &[], &mut page.items, &mut page.lines, &mut fl, Some(&mut objs));
+                    add_body_objects(page, objs);
                     rows[i] = rest;
                     flow.next_column(true);
                     on_new_page = true;
@@ -551,7 +560,9 @@ pub fn place_table(flow: &mut Flow, t: &Table, path: Vec<usize>) {
         let y = flow.y;
         let page = flow.pages.last_mut().unwrap();
         let mut fl = Vec::new();
-        draw_row(&rows[i], &grid, x0, y, &following, &mut page.items, &mut page.lines, &mut fl, None);
+        let mut objs = Vec::new();
+        draw_row(&rows[i], &grid, x0, y, &following, &mut page.items, &mut page.lines, &mut fl, Some(&mut objs));
+        add_body_objects(page, objs);
         for (it, _) in fl {
             page.items.push(it);
         }
