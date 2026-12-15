@@ -151,6 +151,7 @@ fn signature_line_can_be_deleted() {
     let mut d2 = doc.clone();
     edit::delete_forward(&mut d2, &at);
     assert!(!rusty_document_writer::model::block_to_xml(&d2.body[0]).to_xml().contains("signatureline"));
+}
 
 /// In a section with columns, the part of a paragraph that moves on to the next column or page
 /// is placed in that column: no two lines of a page overlap, and every line lies inside one of
