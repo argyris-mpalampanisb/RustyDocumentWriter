@@ -215,9 +215,19 @@ fn extrusion_dir(camera: Option<&str>) -> Option<(f32, f32)> {
     Some((dx / len, dy / len))
 }
 
+/// The vector (x, y) of the text's own frame on the page, for text turned `rot` degrees clockwise.
+fn turn_vec(x: f32, y: f32, rot: f32) -> (f32, f32) {
+    if rot == 0.0 {
+        return (x, y);
+    }
+    let (sn, cs) = rot.to_radians().sin_cos();
+    (x * cs - y * sn, x * sn + y * cs)
+}
+
 /// Render a glyph run with Word 2010 text effects. `px` is the font size and `k` the scale, in device pixels.
+/// `rot`: degrees the text is turned with its shape; directional effects are drawn in the text's frame.
 #[allow(clippy::too_many_arguments)]
-fn render_rich(r: &mut Raster, run: &[(i32, Arc<GlyphBitmap>)], iby: i32, bold_off: f32, italic: bool, color: Color, px: f32, k: f32, fx: &RichFx) {
+fn render_rich(r: &mut Raster, run: &[(i32, Arc<GlyphBitmap>)], iby: i32, bold_off: f32, italic: bool, color: Color, px: f32, k: f32, fx: &RichFx, rot: f32) {
     // Glyph bounds.
     let (mut gx0, mut gy0, mut gx1, mut gy1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
     for (ix, g) in run {
@@ -248,23 +258,52 @@ fn render_rich(r: &mut Raster, run: &[(i32, Arc<GlyphBitmap>)], iby: i32, bold_o
     }
     margin = margin.max(depth_px as f32);
     let m_px = margin.ceil() as i32 + 2;
-    let refl_extra = fx.reflection.as_ref().map(|rf| (text_h * rf.end_pos + rf.dist * k).ceil() as i32 + 2).unwrap_or(0);
+    let turned = rot.rem_euclid(360.0).min(360.0 - rot.rem_euclid(360.0)) >= 0.01;
+    let refl_extra = if turned { 0 } else { fx.reflection.as_ref().map(|rf| (text_h * rf.end_pos + rf.dist * k).ceil() as i32 + 2).unwrap_or(0) };
     let mut mask = Mask::new(gx0 - m_px, gy0 - m_px, gx1 - gx0 + 2 * m_px, gy1 - gy0 + 2 * m_px + refl_extra);
     for (ix, g) in run {
         mask.add_glyph(g, *ix, iby, bold_off, italic);
     }
 
-    // The fill paint, evaluated over the glyph bounds.
-    let fill = fx.fill.clone().unwrap_or(Paint::Solid(color, 1.0));
+    // The text's own frame: u along the baseline, v down. For turned text, its box in that frame
+    // (lu0, lv0, lu1, lv1) around the device centre (cx, cy) comes from the letters themselves.
     let (cx, cy) = ((gx0 + gx1) as f32 / 2.0, (gy0 + gy1) as f32 / 2.0);
-    let (bw, bh) = ((gx1 - gx0) as f32, text_h);
+    let (bw, bh, lbox) = if turned {
+        let (sn, cs) = rot.to_radians().sin_cos();
+        let mut b = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for ly in 0..mask.h {
+            for lx in 0..mask.w {
+                if mask.a[(ly * mask.w + lx) as usize] > 0.003 {
+                    let (dx, dy) = ((mask.x0 + lx) as f32 + 0.5 - cx, (mask.y0 + ly) as f32 + 0.5 - cy);
+                    let (u, v) = (dx * cs + dy * sn, -dx * sn + dy * cs);
+                    b = (b.0.min(u - 0.5), b.1.min(v - 0.5), b.2.max(u + 0.5), b.3.max(v + 0.5));
+                }
+            }
+        }
+        if b.0 > b.2 {
+            return;
+        }
+        (b.2 - b.0, b.3 - b.1, b)
+    } else {
+        ((gx1 - gx0) as f32, text_h, (gx0 as f32 - cx, gy0 as f32 - cy, gx1 as f32 - cx, gy1 as f32 - cy))
+    };
+    // Centre of the text's box on the device.
+    let (bcx, bcy) = {
+        let (u, v) = ((lbox.0 + lbox.2) / 2.0, (lbox.1 + lbox.3) / 2.0);
+        let (x, y) = turn_vec(u, v, rot);
+        (cx + x, cy + y)
+    };
+
+    // The fill paint, evaluated over the text's box.
+    let fill = fx.fill.clone().unwrap_or(Paint::Solid(color, 1.0));
     let eval = |p: &Paint, x: i32, y: i32| -> (Color, f32) {
         match p {
             Paint::Solid(c, a) => (*c, *a),
             Paint::Linear { angle, .. } => {
                 let (sn, cs) = angle.to_radians().sin_cos();
                 let extent = (bw * cs).abs() + (bh * sn).abs();
-                let t = ((x as f32 + 0.5 - cx) * cs + (y as f32 + 0.5 - cy) * sn) / extent.max(1.0) + 0.5;
+                let (gdx, gdy) = turn_vec(cs, sn, rot);
+                let t = ((x as f32 + 0.5 - bcx) * gdx + (y as f32 + 0.5 - bcy) * gdy) / extent.max(1.0) + 0.5;
                 p.at(t.clamp(0.0, 1.0))
             }
         }
@@ -296,11 +335,58 @@ fn render_rich(r: &mut Raster, run: &[(i32, Arc<GlyphBitmap>)], iby: i32, bold_o
     }
     if let Some(s) = &fx.shadow {
         let sm = caster.blur((s.blur * k * 0.5).round() as i32);
-        let (sn, cs) = s.dir.to_radians().sin_cos();
+        let (sn, cs) = (s.dir + rot).to_radians().sin_cos();
         let (dx, dy) = ((s.dist * k * cs).round() as i32, (s.dist * k * sn).round() as i32);
         paint_mask(r, &sm, dx, dy, |_, _, _| (s.color, s.alpha));
     }
-    if let Some(rf) = &fx.reflection {
+    if let (Some(rf), true) = (&fx.reflection, turned) {
+        // Turned text: mirror it across its own bottom edge, in its frame, fading out. Walk the
+        // destination pixels and sample the letters bilinearly, so no holes open at odd angles.
+        let (sn, cs) = rot.to_radians().sin_cos();
+        let dist = rf.dist * k;
+        let rows = (bh * rf.end_pos).max(1.0);
+        let v_top = lbox.3 + dist;
+        let corners = [(lbox.0, v_top), (lbox.2, v_top), (lbox.0, v_top + rows), (lbox.2, v_top + rows)];
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (u, v) in corners {
+            let (x, y) = (cx + u * cs - v * sn, cy + u * sn + v * cs);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let sample = |m: &Mask, x: f32, y: f32| -> f32 {
+            let (fx0, fy0) = ((x - 0.5).floor(), (y - 0.5).floor());
+            let (tx, ty) = (x - 0.5 - fx0, y - 0.5 - fy0);
+            let (ix, iy) = (fx0 as i32, fy0 as i32);
+            let top = m.at(ix, iy) * (1.0 - tx) + m.at(ix + 1, iy) * tx;
+            let bot = m.at(ix, iy + 1) * (1.0 - tx) + m.at(ix + 1, iy + 1) * tx;
+            top * (1.0 - ty) + bot * ty
+        };
+        let (x0, y0) = ((x0.floor() as i32).max(0), (y0.floor() as i32).max(0));
+        let (x1, y1) = ((x1.ceil() as i32).min(r.width as i32), (y1.ceil() as i32).min(r.height as i32));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                let (u, v) = (dx * cs + dy * sn, -dx * sn + dy * cs);
+                let d = v - v_top;
+                if d < 0.0 || d >= rows || u < lbox.0 || u > lbox.2 {
+                    continue;
+                }
+                let f = d / rows;
+                let alpha = rf.start_alpha + (rf.end_alpha - rf.start_alpha) * f;
+                if alpha <= 0.003 {
+                    continue;
+                }
+                // The mirrored point: as far above the bottom edge as this one is below the gap.
+                let vs = lbox.3 - d;
+                let (sx, sy) = (cx + u * cs - vs * sn, cy + u * sn + vs * cs);
+                let a = sample(caster, sx, sy);
+                if a > 0.003 {
+                    let (ix, iy) = (sx.floor() as i32, sy.floor() as i32);
+                    let (c, pa) = if fx.no_fill { fx.outline.as_ref().map(|(_, p)| eval(p, ix, iy)).unwrap_or((main, 1.0)) } else { eval(&fill, ix, iy) };
+                    r.blend(x, y, c, pa * a * alpha);
+                }
+            }
+        }
+    } else if let Some(rf) = &fx.reflection {
         // Mirror the text below its bottom edge, fading out.
         let dist = (rf.dist * k).round() as i32;
         let rows = (text_h * rf.end_pos).ceil() as i32;
@@ -321,7 +407,7 @@ fn render_rich(r: &mut Raster, run: &[(i32, Arc<GlyphBitmap>)], iby: i32, bold_o
             }
         }
     }
-    if let (Some((_, ecol)), Some((ux, uy))) = (fx.extrusion, ext_dir) {
+    if let (Some((_, ecol)), Some((ux, uy))) = (fx.extrusion, ext_dir.map(|(x, y)| turn_vec(x, y, rot))) {
         // Oblique extrusion: stack shaded copies from the back to the front.
         let side = ecol.unwrap_or_else(|| main.shade(0.55));
         for s in (1..=depth_px).rev() {
@@ -336,6 +422,9 @@ fn render_rich(r: &mut Raster, run: &[(i32, Arc<GlyphBitmap>)], iby: i32, bold_o
             // Light from the top left: brighten edges facing it, darken the others.
             let bw_px = (bev_w * k).max(1.5);
             let o = (bw_px * 0.5).round().max(1.0) as i32;
+            // The light comes from the text's top left, so it turns with the text.
+            let (ox, oy) = turn_vec(o as f32, o as f32, rot);
+            let (ox, oy) = (ox.round() as i32, oy.round() as i32);
             let b = mask.blur(o);
             for ly in 0..mask.h {
                 for lx in 0..mask.w {
@@ -344,7 +433,7 @@ fn render_rich(r: &mut Raster, run: &[(i32, Arc<GlyphBitmap>)], iby: i32, bold_o
                         continue;
                     }
                     let (x, y) = (mask.x0 + lx, mask.y0 + ly);
-                    let d = b.at(x + o, y + o) - b.at(x - o, y - o);
+                    let d = b.at(x + ox, y + oy) - b.at(x - ox, y - oy);
                     if d > 0.0 {
                         r.blend(x, y, Color::WHITE, (d * 1.3).min(1.0) * 0.65 * v);
                     } else if d < 0.0 {
@@ -560,11 +649,14 @@ impl Renderer {
                         }
                     }
                     if let Some(rich) = &fx.rich {
-                        render_rich(r, &run, iby, bold_off, italic, *color, px, scale, rich);
+                        render_rich(r, &run, iby, bold_off, italic, *color, px, scale, rich, fx.rot);
                         continue;
                     }
-                    // Effect offset in device pixels: about 1/22 em, never under a pixel.
-                    let d = (px / 26.0).round().max(1.0) as i32;
+                    // Effect offset in device pixels: about 1/22 em, never under a pixel. Text turned
+                    // with its shape takes the offset (down-right in the text's frame) along.
+                    let d = (px / 26.0).round().max(1.0);
+                    let (dx, dy) = turn_vec(d, d, fx.rot);
+                    let (dx, dy) = (dx.round() as i32, dy.round() as i32);
                     let stamp_all = |r: &mut Raster, run: &[(i32, Arc<GlyphBitmap>)], dx: i32, dy: i32, c: Color, a: f32| {
                         for (ix, g) in run {
                             stamp(r, g, ix + dx, iby + dy, bold_off, italic, c, a);
@@ -575,13 +667,13 @@ impl Renderer {
                         let dark = if color.luminance() < 0.45 { Color(0x50, 0x50, 0x50) } else { mix(*color, Color::BLACK, 0.55) };
                         let fill = mix(*color, Color::WHITE, 0.72);
                         let s = if fx.emboss { 1 } else { -1 };
-                        stamp_all(r, &run, s * d, s * d, dark, 0.6);
-                        stamp_all(r, &run, -s * d, -s * d, Color::WHITE, 0.9);
+                        stamp_all(r, &run, s * dx, s * dy, dark, 0.6);
+                        stamp_all(r, &run, -s * dx, -s * dy, Color::WHITE, 0.9);
                         stamp_all(r, &run, 0, 0, fill, 1.0);
                         continue;
                     }
                     if fx.shadow {
-                        stamp_all(r, &run, d, d, Color(0x80, 0x80, 0x80), 0.75);
+                        stamp_all(r, &run, dx, dy, Color(0x80, 0x80, 0x80), 0.75);
                     }
                     if fx.outline {
                         // Hollow letters: an outer stroke in the text colour, interior left open.
