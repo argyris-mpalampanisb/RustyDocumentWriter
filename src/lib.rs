@@ -25,6 +25,7 @@ pub mod document;
 pub mod edit;
 pub mod envelopes;
 pub mod fonts;
+pub mod html_import;
 pub mod inserts;
 pub mod inspect;
 pub mod layout;

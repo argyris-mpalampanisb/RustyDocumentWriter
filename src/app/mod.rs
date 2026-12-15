@@ -935,7 +935,8 @@ impl App {
     pub fn paste_text(&mut self, text: &str, text_only: bool) {
         use rusty_document_writer::clipboard::{self, PasteMode};
         let mode = if text_only { PasteMode::TextOnly } else { self.paste_mode.take().unwrap_or(PasteMode::KeepSource) };
-        let frag = if mode == PasteMode::TextOnly { None } else { clipboard::matching(text) };
+        // Our own copy, else another program's formatted copy (its clipboard HTML).
+        let frag = if mode == PasteMode::TextOnly { None } else { clipboard::matching(text).or_else(|| system_html().and_then(|h| clipboard::Fragment::from_html(&h))) };
         let Some(frag) = frag else {
             let t = text.replace("\r\n", "\n").replace('\r', "\n");
             // A copied object has no text of its own.
@@ -2148,6 +2149,12 @@ impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         theme::pal().canvas.to_normalized_gamma_f32()
     }
+}
+
+/// The HTML another program put on the clipboard (browsers, Word, LibreOffice), if any.
+fn system_html() -> Option<String> {
+    let html = arboard::Clipboard::new().ok()?.get().html().ok()?;
+    (!html.trim().is_empty()).then_some(html)
 }
 
 impl App {

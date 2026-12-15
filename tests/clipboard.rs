@@ -153,3 +153,46 @@ fn a_copy_of_only_a_picture_still_has_clipboard_text() {
     assert_eq!(o.text, clipboard::OBJECT_TEXT);
     assert_eq!(o.images.len(), 1);
 }
+
+#[test]
+fn html_from_other_programs_pastes_as_lists_links_and_pictures() {
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let html = format!(
+        "<h2>Notes</h2><ul><li>first <b>bold</b></li><li>second</li></ul><ol><li>step</li></ol><p>Visit <a href=\"https://example.invalid/\">the site</a>.<img src=\"data:image/png;base64,{png}\"></p>"
+    );
+    let f = clipboard::Fragment::from_html(&html).expect("html converts");
+    let mut doc = Document::new_blank();
+    doc.paste_fragment(&edit::start_of_doc(&doc), &f, PasteMode::KeepSource);
+    assert_eq!(texts(&doc)[..4], ["Notes", "first bold", "second", "step"]);
+    let all: String = (0..doc.body.len()).map(|i| para_xml(&doc, i)).collect();
+    // Lists: real numbering ids (bullets and numbers are different lists), no placeholders.
+    assert!(!all.contains("rdw-html"), "{all}");
+    let ids: Vec<&str> = all.split("w:numId w:val=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids[0], ids[1]);
+    assert_ne!(ids[0], ids[2]);
+    assert!(all.contains("Heading2"));
+    // The link resolves to its URL in this document.
+    let rid = all.split("w:hyperlink r:id=\"").nth(1).and_then(|s| s.split('"').next()).expect("link");
+    assert_eq!(doc.hyperlink_target(&doc.main_part.clone(), rid).as_deref(), Some("https://example.invalid/"));
+    // The picture's bytes are in this document.
+    let prid = all.split("r:embed=\"").nth(1).and_then(|s| s.split('"').next()).expect("picture");
+    assert!(doc.image_for(&doc.main_part.clone(), prid).is_some());
+}
+
+#[test]
+fn links_copied_into_another_document_keep_their_target() {
+    let html = "<p>A <a href=\"https://example.invalid/a\">link</a> here</p>";
+    let f = clipboard::Fragment::from_html(html).unwrap();
+    let mut src = Document::new_blank();
+    src.paste_fragment(&edit::start_of_doc(&src), &f, PasteMode::KeepSource);
+    // Copy it out of that document into a fresh one: the relationship is made again there.
+    let n = texts(&src)[0].chars().count();
+    let copy = src.copy_fragment(&Pos::body(vec![0], 0), &Pos::body(vec![0], n));
+    let mut dst = Document::new_blank();
+    dst.add_image(vec![1], "png"); // shifts relationship ids
+    dst.paste_fragment(&edit::start_of_doc(&dst), &copy, PasteMode::KeepSource);
+    let x = para_xml(&dst, 0);
+    let rid = x.split("w:hyperlink r:id=\"").nth(1).and_then(|s| s.split('"').next()).expect("link");
+    assert_eq!(dst.hyperlink_target(&dst.main_part.clone(), rid).as_deref(), Some("https://example.invalid/a"));
+}

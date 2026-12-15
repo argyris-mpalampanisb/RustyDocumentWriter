@@ -36,9 +36,26 @@ pub struct Fragment {
     /// The first paragraph was copied from its start and the selection went past its end
     /// (or to it): pasting into an empty paragraph then brings its style along.
     pub whole_first: bool,
+    /// Links the blocks point at: (relationship id in `blocks`, URL). Like pictures, they get
+    /// a relationship of the target part when pasted (another document, a header...).
+    pub links: Vec<(String, String)>,
     /// A fingerprint of the source's list definitions: list numbering stays only when the
     /// target has the same ones (same document), as numbering ids mean nothing elsewhere.
     numbering_key: u64,
+    /// From another program's HTML: lists use the placeholder ids of `html_import`.
+    html_lists: bool,
+}
+
+impl Fragment {
+    /// Another program's clipboard HTML (browser, Word, LibreOffice) as a fragment.
+    pub fn from_html(html: &str) -> Option<Fragment> {
+        let c = crate::html_import::convert(html);
+        if c.blocks.is_empty() {
+            return None;
+        }
+        let images = c.images.into_iter().map(|(r, b, e)| (r, Arc::new(b), e)).collect();
+        Some(Fragment { blocks: c.blocks, images, text: String::new(), whole_first: true, links: c.links, numbering_key: 0, html_lists: true })
+    }
 }
 
 static CLIP: Mutex<Option<Fragment>> = Mutex::new(None);
@@ -112,6 +129,18 @@ fn image_rids(e: &Element, out: &mut Vec<String>) {
     }
     for c in e.elements() {
         image_rids(c, out);
+    }
+}
+
+/// Relationship ids of hyperlinks inside `e`.
+fn link_rids_of(e: &Element, out: &mut Vec<String>) {
+    if e.name == "w:hyperlink"
+        && let Some(r) = e.attr("r:id")
+    {
+        out.push(r.to_string());
+    }
+    for c in e.elements() {
+        link_rids_of(c, out);
     }
 }
 
@@ -240,6 +269,13 @@ impl Document {
         rids.sort();
         rids.dedup();
         let part = self.story_part_name(story);
+        let mut link_rids = Vec::new();
+        for b in &blocks {
+            link_rids_of(&model::block_to_xml(b), &mut link_rids);
+        }
+        link_rids.sort();
+        link_rids.dedup();
+        let links = link_rids.into_iter().filter_map(|rid| self.hyperlink_target(&part, &rid).map(|u| (rid, u))).collect();
         let images = rids
             .into_iter()
             .filter_map(|rid| {
@@ -248,7 +284,7 @@ impl Document {
                 Some((rid, data, ext))
             })
             .collect();
-        Fragment { blocks, images, text, whole_first, numbering_key: numbering_key(self) }
+        Fragment { blocks, images, text, whole_first, links, numbering_key: numbering_key(self), html_lists: false }
     }
 
     /// Paste `f` at `pos` (the selection is already gone). Returns the position after it.
@@ -265,7 +301,30 @@ impl Document {
             let new = self.add_image_to(&part, data.to_vec(), ext);
             rid_map.push((rid.clone(), new));
         }
-        let same_lists = f.numbering_key == numbering_key(self);
+        // Links: an external relationship of this part each, as Insert ▸ Link makes them.
+        let mut link_map: Vec<(String, String)> = Vec::new();
+        if !f.links.is_empty() {
+            crate::references::ensure_styles(self, &["Hyperlink"]);
+            if self.shell.attr("xmlns:r").is_none() {
+                self.shell.set_attr("xmlns:r", "http://schemas.openxmlformats.org/officeDocument/2006/relationships");
+            }
+        }
+        for (rid, url) in &f.links {
+            let new = self.package.add_rel(&part, crate::opc::REL_HYPERLINK, url, true);
+            self.rel_targets.insert((part.clone(), new.clone()), (url.clone(), true));
+            link_map.push((rid.clone(), new));
+        }
+        // HTML lists: one new bullet list and one numbered list per paste, as needed.
+        let mut list_ids: Vec<(&str, String)> = Vec::new();
+        if f.html_lists {
+            let xml: String = f.blocks.iter().map(|b| model::block_to_xml(b).to_xml()).collect();
+            for (ph, bullet) in [(crate::html_import::BULLET_LIST, true), (crate::html_import::NUMBER_LIST, false)] {
+                if xml.contains(ph) {
+                    list_ids.push((ph, self.add_list(bullet)));
+                }
+            }
+        }
+        let same_lists = f.html_lists || f.numbering_key == numbering_key(self);
         let mut next_id = self.next_drawing_id();
         map_blocks(&mut blocks, &mut |x| {
             walk_mut(x, &mut |e| {
@@ -275,6 +334,18 @@ impl Document {
                     {
                         *v = n.clone();
                     }
+                }
+                if e.name == "w:hyperlink"
+                    && let Some(r) = e.attr("r:id").map(str::to_string)
+                    && let Some((_, n)) = link_map.iter().find(|m| m.0 == r)
+                {
+                    e.set_attr("r:id", n.as_str());
+                }
+                if e.name == "w:numId"
+                    && let Some(v) = e.attr("w:val").map(str::to_string)
+                    && let Some((_, id)) = list_ids.iter().find(|(ph, _)| *ph == v)
+                {
+                    e.set_attr("w:val", id.as_str());
                 }
                 // Every pasted drawing gets its own id (Word rejects duplicates).
                 if e.local() == "docPr" && e.attr("id").is_some() {

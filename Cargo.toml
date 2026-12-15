@@ -32,6 +32,8 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 krilla = "0.8.2"
 sha2 = "0.10"
 base64 = "0.22"
+# Reading other programs' clipboard HTML (rich paste); already in the tree through egui-winit.
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 rfd = "0.18.0"
 sys-locale = "0.3.2"
 ttf-parser = "0.25.1"
