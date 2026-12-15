@@ -3032,6 +3032,7 @@ version = "0.2.11"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
+ "arboard",
  "base64",
  "eframe",
  "egui",
