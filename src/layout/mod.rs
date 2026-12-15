@@ -50,13 +50,17 @@ pub struct TextFx {
     /// glyph space (points: x right from the glyph's origin, y down from the baseline) to the
     /// page, as `(m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5])`. Set by `warp::apply`.
     pub warp: Option<Arc<Vec<[f32; 6]>>>,
+    /// Degrees the text was turned clockwise with its shape (`Item::rotate_about`). Effects that
+    /// have a direction (reflection, shadow, gradient, extrusion, bevel light) follow it, as in Word,
+    /// which draws the effects in the shape's frame and turns the result.
+    pub rot: f32,
 }
 
 impl TextFx {
     pub fn of(rp: &crate::props::RunProps) -> TextFx {
         // Emboss and engrave replace outline/shadow, as in the reference.
         let relief = rp.emboss || rp.imprint;
-        TextFx { outline: rp.outline && !relief, shadow: rp.shadow && !relief, emboss: rp.emboss, imprint: rp.imprint && !rp.emboss, rich: rp.fx14.clone(), warp: None }
+        TextFx { outline: rp.outline && !relief, shadow: rp.shadow && !relief, emboss: rp.emboss, imprint: rp.imprint && !rp.emboss, rich: rp.fx14.clone(), warp: None, rot: 0.0 }
     }
 }
 
@@ -158,6 +162,7 @@ impl Item {
                     }
                 };
                 fx.warp = Some(Arc::new(mats));
+                fx.rot += deg;
             }
             Item::Rect { x, y, w, h, color } => {
                 let pts = [(*x, *y), (*x + *w, *y), (*x + *w, *y + *h), (*x, *y + *h)].into_iter().map(turn).collect();

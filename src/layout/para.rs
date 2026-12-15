@@ -2307,6 +2307,9 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
             _ => false,
         };
     while li < n {
+        // The rest of a split paragraph goes to the next column or page: its x is that column's
+        // (the lines keep the width they were measured at).
+        col_x = flow.col_x();
         let gap_here = if first_frag { gap } else { 0.0 };
         let top_extra = if first_frag && !grouped_with_prev { bt } else { 0.0 };
         let avail = flow.avail() - gap_here - top_extra;
