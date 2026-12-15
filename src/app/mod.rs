@@ -93,6 +93,8 @@ pub enum Cmd {
     Cut,
     Copy,
     Paste,
+    /// Home ▸ Paste ▸ Paste Options.
+    PasteAs(rusty_document_writer::clipboard::PasteMode),
     Toggle(&'static str),
     Underline,
     UnderlineStyle(&'static str),
@@ -444,6 +446,8 @@ pub struct App {
     pub icon_tiles: Option<Vec<(char, egui::TextureHandle)>>,
     /// Format Painter: (run props, paragraph props, sticky).
     pub painter: Option<(Option<Element>, Option<Element>, bool)>,
+    /// How the next clipboard paste treats formatting (set by Paste Options; Ctrl+V = keep source).
+    pub paste_mode: Option<rusty_document_writer::clipboard::PasteMode>,
     pub review_dlg: Option<review_ui::Dlg>,
     /// How tracked changes are shown, and whether comments are.
     pub markup: layout::Markup,
@@ -593,6 +597,7 @@ impl App {
             align_to_page: false,
             icon_tiles: None,
             painter: None,
+            paste_mode: None,
             review_dlg: None,
             markup: layout::Markup::Simple,
             show_comments: true,
@@ -904,6 +909,55 @@ impl App {
     }
 
     // ----------------------------------------------------------------- typing
+
+    /// Copy the selection (or the selected object) with its formatting: plain text goes on the
+    /// system clipboard, the formatted copy stays in the app (`clipboard`).
+    fn copy_to_clipboard(&mut self, ctx: &egui::Context) {
+        use rusty_document_writer::clipboard;
+        // A selected object wins: the click that selected it can leave a caret selection
+        // around its anchor.
+        let frag = if let Some((path, off)) = self.sel_obj.clone() {
+            self.doc.copy_object(&Story::Body, &path, off)
+        } else if self.has_sel() {
+            let (a, b) = self.sel();
+            Some(self.doc.copy_fragment(&a, &b))
+        } else {
+            None
+        };
+        if let Some(f) = frag {
+            ctx.copy_text(f.text.clone());
+            clipboard::set(f);
+        }
+    }
+
+    /// Paste clipboard text: our own formatted copy when the text is still the one we copied,
+    /// otherwise (or with Keep Text Only / Ctrl+Shift+V) as typed text.
+    pub fn paste_text(&mut self, text: &str, text_only: bool) {
+        use rusty_document_writer::clipboard::{self, PasteMode};
+        let mode = if text_only { PasteMode::TextOnly } else { self.paste_mode.take().unwrap_or(PasteMode::KeepSource) };
+        let frag = if mode == PasteMode::TextOnly { None } else { clipboard::matching(text) };
+        let Some(frag) = frag else {
+            let t = text.replace("\r\n", "\n").replace('\r', "\n");
+            // A copied object has no text of its own.
+            if t != clipboard::OBJECT_TEXT {
+                self.type_text(&t);
+            }
+            return;
+        };
+        if self.blocked(None) {
+            return;
+        }
+        self.checkpoint("paste");
+        self.delete_selection();
+        let at = self.caret.clone();
+        let p = self.doc.paste_fragment(&at, &frag, mode);
+        self.caret = edit::clamp(&self.doc, &p);
+        self.anchor = self.caret.clone();
+        self.sel_obj = None;
+        self.pending_rpr = None;
+        self.invalidate();
+        self.after_edit();
+    }
 
     pub fn type_text(&mut self, text: &str) {
         if text.is_empty() {
@@ -1263,20 +1317,24 @@ impl App {
             Cmd::Undo => self.undo(),
             Cmd::Redo => self.redo(),
             Cmd::Copy => {
-                if self.has_sel() {
-                    let (a, b) = self.sel();
-                    ctx.copy_text(edit::selected_text(&self.doc, &a, &b));
-                }
+                self.copy_to_clipboard(ctx);
             }
             Cmd::Cut => {
                 if self.has_sel() {
-                    let (a, b) = self.sel();
-                    ctx.copy_text(edit::selected_text(&self.doc, &a, &b));
+                    self.copy_to_clipboard(ctx);
                     self.backspace(false);
+                } else if self.sel_obj.is_some() {
+                    self.copy_to_clipboard(ctx);
+                    self.run(Cmd::ObjDelete, ctx);
                 }
             }
             Cmd::Paste => {
                 // egui delivers clipboard contents as an Event::Paste handled by the canvas.
+                self.paste_mode = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            Cmd::PasteAs(mode) => {
+                self.paste_mode = Some(mode);
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             }
             Cmd::Toggle(name) => {
