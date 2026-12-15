@@ -438,8 +438,14 @@ fn handle_keys(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>, page_h_pt: f32) 
             }
             Event::Key { key, pressed: true, modifiers: m, .. } => {
                 consumed = true;
-                // Typing or moving the caret leaves object selection.
-                if !matches!(key, Key::Escape) && !m.command {
+                // Typing or moving the caret leaves object selection. A modifier key on its own
+                // doesn't: egui reports Ctrl/Shift/Alt as keys too, before their modifier state is
+                // set, and Ctrl+C, Ctrl+X or Ctrl+click on the selected object start with them.
+                let modifier_key = matches!(
+                    key,
+                    Key::ShiftLeft | Key::ShiftRight | Key::ControlLeft | Key::ControlRight | Key::AltLeft | Key::AltRight | Key::SuperLeft | Key::SuperRight
+                );
+                if !matches!(key, Key::Escape) && !m.command && !modifier_key {
                     app.sel_obj = None;
                     app.multi_sel.clear();
                 }
