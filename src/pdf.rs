@@ -387,7 +387,7 @@ mod vector {
                             })
                             .clone();
                         // Warped text (WordArt Transform) without other effects: each glyph through its matrix.
-                        let plain_warp = fx.warp.is_some() && TextFx { warp: None, ..fx.clone() } == TextFx::default();
+                        let plain_warp = fx.warp.is_some() && TextFx { warp: None, rot: 0.0, ..fx.clone() } == TextFx::default();
                         if let (Some(kf), true, Some(warp)) = (&embedded, plain_warp, &fx.warp) {
                             s.set_fill(Some(fill(*color)));
                             s.set_stroke(synth_bold.then(|| Stroke { paint: paint(*color), width: size / 28.0, line_join: LineJoin::Round, ..Default::default() }));

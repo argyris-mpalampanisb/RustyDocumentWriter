@@ -20,6 +20,7 @@ mod recovery;
 mod places;
 mod chapters_ui;
 mod brush_ui;
+mod help;
 pub mod i18n;
 pub mod settings;
 
@@ -124,7 +125,15 @@ pub enum Cmd {
     ShowMarks,
     Style(String),
     Find,
+    /// Home ▸ Find ▸ Advanced Find (the Find dialog with its options shown).
+    FindAdvanced,
+    /// Home ▸ Find ▸ Go To (Ctrl+G).
+    GoToDialog,
     SelectAll,
+    /// Home ▸ Select ▸ Select Objects: every floating object in the body.
+    SelectObjects,
+    /// Home ▸ Select ▸ Select Paragraph.
+    SelectParagraph,
     PageBreak,
     BlankPage,
     InsertTable(usize, usize),
@@ -176,6 +185,12 @@ pub enum Cmd {
     DarkPage,
     WordCount,
     About,
+    /// Help ▸ Help (F1): the Help window.
+    HelpWindow,
+    /// Help ▸ Contact Support: a new GitHub issue in the browser.
+    ContactSupport,
+    /// Help ▸ Show Training: the guided tour.
+    StartTour,
     Unsupported(&'static str),
     // Objects & Arrange
     SelectObject(Option<(Vec<usize>, usize)>),
@@ -401,6 +416,9 @@ pub enum Dialog {
     ConfirmClose { then: Box<Cmd> },
     WordCount,
     Find,
+    Help,
+    /// Go To: 0 = page, 1 = heading, 2 = bookmark; the page number typed.
+    GoTo { what: u8, page: String },
     /// Documents recovered after a crash.
     Recovered(Vec<recovery::Orphan>),
 }
@@ -481,6 +499,15 @@ pub struct App {
     pub dialog: Dialog,
     pub text_focus: bool,
     pub find_text: String,
+    /// The guided tour's current step (Help ▸ Show Training).
+    pub tour: Option<usize>,
+    pub find_opts: rusty_document_writer::find::FindOpts,
+    /// The Find dialog shows its options (Advanced Find).
+    pub find_more: bool,
+    /// Put the keyboard in Find what (set when the dialog opens).
+    pub find_focus: bool,
+    /// The Find dialog's last result ("Found 3 matches"...).
+    pub find_status: String,
     pub replace_text: String,
     pub recent: Vec<PathBuf>,
     /// (layout_version, words): the word count is only recomputed when the document changes.
@@ -629,6 +656,11 @@ impl App {
             dialog: Dialog::None,
             text_focus: false,
             find_text: String::new(),
+            tour: None,
+            find_opts: Default::default(),
+            find_more: false,
+            find_focus: false,
+            find_status: String::new(),
             replace_text: String::new(),
             recent,
             word_cache: std::cell::Cell::new((u64::MAX, 0)),
@@ -1497,7 +1529,35 @@ impl App {
                 self.show_marks = !self.show_marks;
                 self.layout_dirty = true;
             }
-            Cmd::Find => self.dialog = Dialog::Find,
+            Cmd::Find => {
+                self.find_focus = true;
+                self.find_status.clear();
+                self.dialog = Dialog::Find;
+            }
+            Cmd::FindAdvanced => {
+                self.find_focus = true;
+                self.find_more = true;
+                self.find_status.clear();
+                self.dialog = Dialog::Find;
+            }
+            Cmd::GoToDialog => {
+                let page = self.locate(&self.caret).map(|(pi, _)| (pi + 1).to_string()).unwrap_or_default();
+                self.dialog = Dialog::GoTo { what: 0, page };
+            }
+            Cmd::SelectObjects => {
+                let objs = rusty_document_writer::objects::all_objects(&self.doc);
+                self.multi_sel = objs.iter().map(|(p, o, _)| (p.clone(), *o)).collect();
+                self.sel_obj = self.multi_sel.first().cloned();
+                self.anchor = self.caret.clone();
+                if self.multi_sel.is_empty() {
+                    self.dialog = Dialog::Message(tr("Select Objects").into(), tr("This document has no floating objects (pictures, shapes, text boxes or WordArt in front of or behind text).").into());
+                }
+            }
+            Cmd::SelectParagraph => {
+                let len = edit::para_len(&self.doc, &self.caret.story, &self.caret.path);
+                self.anchor = Pos { off: 0, ..self.caret.clone() };
+                self.caret = Pos { off: len, ..self.caret.clone() };
+            }
             Cmd::SelectAll => {
                 let s = edit::start_of_doc(&self.doc);
                 let e = edit::end_of_doc(&self.doc);
@@ -1890,6 +1950,12 @@ impl App {
             Cmd::ChapterContents => self.chapter_contents(),
             Cmd::TapePicture => self.tape_picture(),
             Cmd::WordCount => self.dialog = Dialog::WordCount,
+            Cmd::HelpWindow => self.dialog = Dialog::Help,
+            Cmd::ContactSupport => refs_ui::open_url(&help::support_url()),
+            Cmd::StartTour => {
+                self.dialog = Dialog::None;
+                help::start_tour(self);
+            }
             Cmd::About => {
                 self.dialog = Dialog::Message(
                     tr("About RustyDocumentWriter").into(),
@@ -2074,6 +2140,13 @@ impl eframe::App for App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F1)) {
             cmds.push(Cmd::ToggleRibbon);
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            cmds.push(Cmd::HelpWindow);
+        }
+        // Esc ends the guided tour (before the document takes the key).
+        if self.tour.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.tour = None;
+        }
         // Ctrl+P: File ▸ Print.
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P)) {
             self.backstage = true;
@@ -2113,6 +2186,9 @@ impl eframe::App for App {
         }
         self.print.preview_used = false;
         self.poll_job(&ctx);
+        if !self.backstage {
+            help::tour_overlay(self, &ctx);
+        }
         self.dialogs(&ctx, &mut cmds);
         wordart_ui::dialog(self, &ctx, &mut cmds);
         design_ui::dialog(self, &ctx, &mut cmds);
@@ -2240,30 +2316,137 @@ impl App {
                     egui::Grid::new("fr").num_columns(2).show(ui, |ui| {
                         ui.label(tr("Find what:"));
                         let r = ui.add(egui::TextEdit::singleline(&mut self.find_text).desired_width(240.0));
-                        if self.frame_count % 1000 == 0 {
+                        if std::mem::take(&mut self.find_focus) {
                             r.request_focus();
+                        }
+                        if r.changed() {
+                            self.find_status.clear();
+                        }
+                        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            self.find_step(false);
                         }
                         ui.end_row();
                         ui.label(tr("Replace with:"));
                         ui.add(egui::TextEdit::singleline(&mut self.replace_text).desired_width(240.0));
                         ui.end_row();
                     });
+                    ui.add_space(4.0);
+                    let more = if self.find_more { tr("<< Less") } else { tr("More >>") };
+                    if ui.small_button(more).clicked() {
+                        self.find_more = !self.find_more;
+                    }
+                    if self.find_more {
+                        ui.checkbox(&mut self.find_opts.match_case, tr("Match case"));
+                        ui.checkbox(&mut self.find_opts.whole_words, tr("Find whole words only"));
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.button(tr("Find Next")).clicked() {
-                            self.find_next();
+                        if ui.button(tr("Find Previous")).clicked() {
+                            self.find_step(true);
                         }
+                        if ui.button(tr("Find Next")).clicked() {
+                            self.find_step(false);
+                        }
+                        if ui.button(tr("Find All")).on_hover_text(tr("Count the matches and go to the first one")).clicked() {
+                            let all = rusty_document_writer::find::find_all(&self.doc, &self.find_text, self.find_opts);
+                            self.find_status = tf("Found {} match(es).", &[&all.len()]);
+                            if let Some((a, b)) = all.first() {
+                                self.anchor = a.clone();
+                                self.caret = b.clone();
+                                self.scroll_to_caret = true;
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
                         if ui.button(tr("Replace")).clicked() {
                             self.replace_one();
                         }
                         if ui.button(tr("Replace All")).clicked() {
                             let n = self.replace_all();
-                            self.dialog = Dialog::Message(tr("Replace All").into(), tf("RustyDocumentWriter made {} replacement(s).", &[&n]));
+                            self.find_status = tf("RustyDocumentWriter made {} replacement(s).", &[&n]);
                         }
                     });
+                    if !self.find_status.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new(&self.find_status).color(theme::pal().text_dim));
+                    }
                 });
                 if !open {
                     close = true;
+                }
+            }
+            Dialog::Help => {
+                if !help::help_window(self, ctx, cmds) {
+                    close = true;
+                }
+            }
+            Dialog::GoTo { what, page } => {
+                let (mut what, mut page) = (*what, page.clone());
+                let mut open = true;
+                let mut target: Option<Pos> = None;
+                egui::Window::new(tr("Go To")).open(&mut open).collapsible(false).resizable(false).default_pos([500.0, 220.0]).show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        for (k, label) in [(0u8, "Page"), (1, "Heading"), (2, "Bookmark")] {
+                            if ui.selectable_label(what == k, tr(label)).clicked() {
+                                what = k;
+                            }
+                        }
+                    });
+                    ui.separator();
+                    match what {
+                        0 => {
+                            let pages = self.layout.as_ref().map(|l| l.pages.len()).unwrap_or(0);
+                            ui.label(tf("Enter page number (1 to {}):", &[&pages]));
+                            let r = ui.add(egui::TextEdit::singleline(&mut page).desired_width(120.0));
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if (ui.button(tr("Go To")).clicked() || enter)
+                                && let Ok(n) = page.trim().parse::<usize>()
+                                && let Some(l) = self.layout.as_ref()
+                                && n >= 1
+                                && n <= l.pages.len()
+                                && let Some(line) = l.pages[n - 1].lines.iter().find(|li| li.story == Story::Body)
+                            {
+                                target = Some(Pos::body(line.path.clone(), line.start));
+                            }
+                        }
+                        1 => {
+                            let heads = self.layout.as_ref().map(|l| l.outline.clone()).unwrap_or_default();
+                            if heads.is_empty() {
+                                ui.label(tr("This document has no headings."));
+                            }
+                            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                for (text, level, pi, _, path) in heads {
+                                    let indent = "    ".repeat(level.saturating_sub(1) as usize);
+                                    if ui.selectable_label(false, format!("{indent}{text}   ({} {})", tr("page"), pi + 1)).clicked() {
+                                        target = Some(Pos::body(path, 0));
+                                    }
+                                }
+                            });
+                        }
+                        _ => {
+                            let marks = rusty_document_writer::references::bookmarks(&self.doc, false);
+                            if marks.is_empty() {
+                                ui.label(tr("This document has no bookmarks."));
+                            }
+                            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                                for (name, pos) in marks {
+                                    if ui.selectable_label(false, name).clicked() {
+                                        target = Some(pos);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                });
+                if let Some(p) = target {
+                    cmds.push(Cmd::GoTo(p));
+                    close = true;
+                }
+                if !open {
+                    close = true;
+                }
+                if !close {
+                    self.dialog = Dialog::GoTo { what, page };
                 }
             }
             Dialog::Recovered(_) => recovery::dialog(self, ctx),
@@ -2273,38 +2456,36 @@ impl App {
         }
     }
 
-    fn find_next(&mut self) -> bool {
-        if self.find_text.is_empty() {
-            return false;
-        }
-        let needle: Vec<char> = self.find_text.to_lowercase().chars().collect();
-        let paths = edit::para_paths(&self.doc.body);
-        let start = self.sel().1;
-        let n = paths.len();
-        let si = paths.iter().position(|p| *p == start.path).unwrap_or(0);
-        for k in 0..=n {
-            let pi = (si + k) % n.max(1);
-            let Some(path) = paths.get(pi) else { break };
-            let text: Vec<char> = edit::para_in(&self.doc.body, path).map(|p| p.plain_text().to_lowercase()).unwrap_or_default().chars().collect();
-            let from = if k == 0 { start.off } else { 0 };
-            if text.len() >= needle.len() {
-                for i in from..=text.len() - needle.len() {
-                    if text[i..i + needle.len()] == needle[..] {
-                        self.anchor = Pos::body(path.clone(), i);
-                        self.caret = Pos::body(path.clone(), i + needle.len());
-                        self.scroll_to_caret = true;
-                        return true;
-                    }
+    /// Find Next (or Previous) from the selection, wrapping around the document.
+    fn find_step(&mut self, back: bool) -> bool {
+        let (a, b) = self.sel();
+        let from = if back { a } else { b };
+        match rusty_document_writer::find::find_next(&self.doc, &self.find_text, &from, back, self.find_opts) {
+            Some((s, e)) => {
+                self.anchor = s;
+                self.caret = e;
+                self.scroll_to_caret = true;
+                self.find_status.clear();
+                true
+            }
+            None => {
+                if !self.find_text.is_empty() {
+                    self.find_status = tr("RustyDocumentWriter didn't find what you're looking for.").into();
                 }
+                false
             }
         }
-        false
+    }
+
+    fn find_next(&mut self) -> bool {
+        self.find_step(false)
     }
 
     fn replace_one(&mut self) {
         let (a, b) = self.sel();
-        let sel = edit::selected_text(&self.doc, &a, &b);
-        if !sel.is_empty() && sel.to_lowercase() == self.find_text.to_lowercase() {
+        let sel: Vec<char> = edit::selected_text(&self.doc, &a, &b).chars().collect();
+        let needle: Vec<char> = self.find_text.chars().collect();
+        if !sel.is_empty() && sel.len() == needle.len() && rusty_document_writer::find::find_forward(&sel, &needle, 0, rusty_document_writer::find::FindOpts { whole_words: false, ..self.find_opts }) == Some(0) {
             let r = self.replace_text.clone();
             self.type_text(&r);
         }
@@ -2316,25 +2497,9 @@ impl App {
             return 0;
         }
         self.checkpoint("replace");
-        let mut count = 0;
-        let needle: Vec<char> = self.find_text.to_lowercase().chars().collect();
-        for path in edit::para_paths(&self.doc.body) {
-            loop {
-                let Some(p) = edit::para_in(&self.doc.body, &path) else { break };
-                let text: Vec<char> = p.plain_text().to_lowercase().chars().collect();
-                let found = (0..=text.len().saturating_sub(needle.len())).find(|&i| text.len() >= needle.len() && text[i..i + needle.len()] == needle[..]);
-                let Some(i) = found else { break };
-                let a = Pos::body(path.clone(), i);
-                let b = Pos::body(path.clone(), i + needle.len());
-                let rpr = p.rpr_at(i + 1);
-                edit::delete_range(&mut self.doc, &a, &b);
-                edit::insert_text(&mut self.doc, &a, &self.replace_text.clone(), rpr);
-                count += 1;
-                if count > 100_000 || self.replace_text.to_lowercase().contains(&self.find_text.to_lowercase()) {
-                    break;
-                }
-            }
-        }
+        let count = rusty_document_writer::find::replace_all(&mut self.doc, &self.find_text.clone(), &self.replace_text.clone(), self.find_opts);
+        self.caret = edit::clamp(&self.doc, &self.caret);
+        self.anchor = self.caret.clone();
         self.invalidate();
         count
     }

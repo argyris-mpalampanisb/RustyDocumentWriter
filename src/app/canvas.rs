@@ -588,6 +588,7 @@ fn handle_keys(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>, page_h_pt: f32) 
                             Key::R => cmds.push(Cmd::Align("right")),
                             Key::J => cmds.push(Cmd::Align("both")),
                             Key::F | Key::H => cmds.push(Cmd::Find),
+                            Key::G => cmds.push(Cmd::GoToDialog),
                             Key::CloseBracket => cmds.push(Cmd::GrowFont),
                             Key::OpenBracket => cmds.push(Cmd::ShrinkFont),
                             Key::Equals | Key::Plus => cmds.push(Cmd::VertAlign(if shift { "superscript" } else { "subscript" })),
