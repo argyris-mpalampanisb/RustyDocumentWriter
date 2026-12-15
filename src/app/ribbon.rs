@@ -1390,15 +1390,34 @@ fn home(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     });
     group(ui, "Editing", |ui| {
         column(ui, |ui| {
-            if small(ui, Icon::Find, "Find", true, true).clicked() {
+            // Split buttons: the left part does the obvious thing, the arrow opens the menu.
+            let r = small(ui, Icon::Find, "Find", true, true);
+            let on_arrow = r.interact_pointer_pos().or(r.hover_pos()).is_some_and(|p| p.x > r.rect.right() - 14.0);
+            if r.clicked() && !on_arrow {
                 cmds.push(Cmd::Find);
             }
+            egui::Popup::from_response(&r).open_memory((r.clicked() && on_arrow).then_some(egui::SetOpenCommand::Toggle)).show(|ui| {
+                ui.set_min_width(200.0);
+                for (cmd, label) in [(Cmd::Find, "Find... (Ctrl+F)"), (Cmd::FindAdvanced, "Advanced Find..."), (Cmd::GoToDialog, "Go To... (Ctrl+G)")] {
+                    if ui.button(tr(label)).clicked() {
+                        cmds.push(cmd);
+                        ui.close();
+                    }
+                }
+            });
             if small(ui, Icon::Replace, "Replace", false, true).clicked() {
                 cmds.push(Cmd::Find);
             }
-            if small(ui, Icon::Select, "Select", true, true).clicked() {
-                cmds.push(Cmd::SelectAll);
-            }
+            let r = small(ui, Icon::Select, "Select", true, true);
+            egui::Popup::from_toggle_button_response(&r).show(|ui| {
+                ui.set_min_width(200.0);
+                for (cmd, label) in [(Cmd::SelectAll, "Select All (Ctrl+A)"), (Cmd::SelectObjects, "Select Objects"), (Cmd::SelectParagraph, "Select Paragraph")] {
+                    if ui.button(tr(label)).clicked() {
+                        cmds.push(cmd);
+                        ui.close();
+                    }
+                }
+            });
         });
     });
     group(ui, "Voice", |ui| {
