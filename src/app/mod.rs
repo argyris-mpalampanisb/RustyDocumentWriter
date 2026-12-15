@@ -490,6 +490,8 @@ pub struct App {
     pub find_opts: rusty_document_writer::find::FindOpts,
     /// The Find dialog shows its options (Advanced Find).
     pub find_more: bool,
+    /// Put the keyboard in Find what (set when the dialog opens).
+    pub find_focus: bool,
     /// The Find dialog's last result ("Found 3 matches"...).
     pub find_status: String,
     pub replace_text: String,
@@ -641,6 +643,7 @@ impl App {
             find_text: String::new(),
             find_opts: Default::default(),
             find_more: false,
+            find_focus: false,
             find_status: String::new(),
             replace_text: String::new(),
             recent,
@@ -1457,10 +1460,12 @@ impl App {
                 self.layout_dirty = true;
             }
             Cmd::Find => {
+                self.find_focus = true;
                 self.find_status.clear();
                 self.dialog = Dialog::Find;
             }
             Cmd::FindAdvanced => {
+                self.find_focus = true;
                 self.find_more = true;
                 self.find_status.clear();
                 self.dialog = Dialog::Find;
@@ -1473,6 +1478,7 @@ impl App {
                 let objs = rusty_document_writer::objects::all_objects(&self.doc);
                 self.multi_sel = objs.iter().map(|(p, o, _)| (p.clone(), *o)).collect();
                 self.sel_obj = self.multi_sel.first().cloned();
+                self.anchor = self.caret.clone();
                 if self.multi_sel.is_empty() {
                     self.dialog = Dialog::Message(tr("Select Objects").into(), tr("This document has no floating objects (pictures, shapes, text boxes or WordArt in front of or behind text).").into());
                 }
@@ -2218,7 +2224,7 @@ impl App {
                     egui::Grid::new("fr").num_columns(2).show(ui, |ui| {
                         ui.label(tr("Find what:"));
                         let r = ui.add(egui::TextEdit::singleline(&mut self.find_text).desired_width(240.0));
-                        if self.frame_count % 1000 == 0 {
+                        if std::mem::take(&mut self.find_focus) {
                             r.request_focus();
                         }
                         if r.changed() {
