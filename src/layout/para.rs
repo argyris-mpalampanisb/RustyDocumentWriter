@@ -514,9 +514,10 @@ pub fn build_atoms(
                                         }
                                     }
                                 } else if e.name == "w:pict" || e.name == "w:object" {
-                                    if let Some(obj) = drawing::parse_vml(e, ctx, part) {
-                                        push_obj(ctx, obj, &st, None, atoms, floats);
-                                    }
+                                    // One character in the text (model::item_len): it always gets its
+                                    // caret stop, as an empty object when the VML isn't drawable.
+                                    let obj = drawing::parse_vml(e, ctx, part).unwrap_or_else(|| DrawingObj::new(0.0, 0.0, DrawKind::Items(Vec::new())));
+                                    push_obj(ctx, obj, &st, Some(o), atoms, floats);
                                 } else if e.name == "w:footnoteReference" || e.name == "w:endnoteReference" {
                                     let id = e.attr("w:id").unwrap_or("").to_string();
                                     let endnote = e.name == "w:endnoteReference";

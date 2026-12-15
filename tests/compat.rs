@@ -121,3 +121,34 @@ fn turned_wordart_reflection_turns_with_the_text() {
     assert!(h0 > 0.0 && w0 > h0, "flat WordArt is wide: {w0} x {h0}");
     assert!((w1 - h0).abs() <= h0 * 0.12 && (h1 - w0).abs() <= w0 * 0.08, "turned ink {w1} x {h1}, flat {w0} x {h0}");
 }
+
+/// A signature line (a VML `w:pict`) is one character: the caret stops before and after
+/// it, and Backspace or Delete removes it (it used to be zero-width: only Undo could).
+#[test]
+fn signature_line_can_be_deleted() {
+    let fonts = FontDb::load_system();
+    let mut doc = Document::new_blank();
+    let at = edit::start_of_doc(&doc);
+    let at = edit::insert_text(&mut doc, &at, "Signed: ", None);
+    let after = doc.insert_signature_line(&at, &fonts, "Ann Smith", "Director", "ann@example.invalid");
+    let para = |d: &Document| match &d.body[0] {
+        Block::Paragraph(p) => p.clone(),
+        _ => panic!(),
+    };
+    assert_eq!(para(&doc).char_len(), 9, "8 letters + the signature line");
+    assert_eq!(after.off, 9);
+    // Laid out, the signature line has its caret stop.
+    let layout = layout_document(&doc, &fonts, &LayoutOptions::default());
+    let line = layout.pages[0].lines.iter().find(|l| l.story == rusty_document_writer::layout::Story::Body).unwrap();
+    assert!(line.carets.iter().any(|(o, _)| *o == 8) && line.carets.iter().any(|(o, _)| *o == 9), "{:?}", line.carets);
+    // Backspace after it removes it.
+    let mut d1 = doc.clone();
+    let p = edit::backspace(&mut d1, &after);
+    assert_eq!(p.off, 8);
+    assert_eq!(para(&d1).char_len(), 8);
+    assert!(!rusty_document_writer::model::block_to_xml(&d1.body[0]).to_xml().contains("signatureline"));
+    // Delete before it removes it too.
+    let mut d2 = doc.clone();
+    edit::delete_forward(&mut d2, &at);
+    assert!(!rusty_document_writer::model::block_to_xml(&d2.body[0]).to_xml().contains("signatureline"));
+}

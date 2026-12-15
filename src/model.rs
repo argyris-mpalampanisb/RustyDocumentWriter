@@ -1211,7 +1211,16 @@ pub fn item_len(it: &RunItem) -> usize {
         | RunItem::Sym { .. }
         | RunItem::Drawing(_) => 1,
         RunItem::Other(e) => {
-            if (e.name == "mc:AlternateContent" && e.find_local("drawing").is_some()) || e.name == "w:footnoteReference" || e.name == "w:endnoteReference" || crate::math::is_math(e) {
+            // VML pictures (`w:pict`: signature lines, legacy pictures and shapes) and embedded
+            // objects (`w:object`) are one character, like DrawingML drawings, so the caret can
+            // stop before them and Backspace/Delete can remove them.
+            if (e.name == "mc:AlternateContent" && e.find_local("drawing").is_some())
+                || e.name == "w:pict"
+                || e.name == "w:object"
+                || e.name == "w:footnoteReference"
+                || e.name == "w:endnoteReference"
+                || crate::math::is_math(e)
+            {
                 1
             } else {
                 0
