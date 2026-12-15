@@ -20,6 +20,7 @@ mod recovery;
 mod places;
 mod chapters_ui;
 mod brush_ui;
+mod help;
 pub mod i18n;
 pub mod settings;
 
@@ -174,6 +175,12 @@ pub enum Cmd {
     DarkPage,
     WordCount,
     About,
+    /// Help ▸ Help (F1): the Help window.
+    HelpWindow,
+    /// Help ▸ Contact Support: a new GitHub issue in the browser.
+    ContactSupport,
+    /// Help ▸ Show Training: the guided tour.
+    StartTour,
     Unsupported(&'static str),
     // Objects & Arrange
     SelectObject(Option<(Vec<usize>, usize)>),
@@ -399,6 +406,7 @@ pub enum Dialog {
     ConfirmClose { then: Box<Cmd> },
     WordCount,
     Find,
+    Help,
     /// Documents recovered after a crash.
     Recovered(Vec<recovery::Orphan>),
 }
@@ -477,6 +485,8 @@ pub struct App {
     pub dialog: Dialog,
     pub text_focus: bool,
     pub find_text: String,
+    /// The guided tour's current step (Help ▸ Show Training).
+    pub tour: Option<usize>,
     pub replace_text: String,
     pub recent: Vec<PathBuf>,
     /// (layout_version, words): the word count is only recomputed when the document changes.
@@ -624,6 +634,7 @@ impl App {
             dialog: Dialog::None,
             text_focus: false,
             find_text: String::new(),
+            tour: None,
             replace_text: String::new(),
             recent,
             word_cache: std::cell::Cell::new((u64::MAX, 0)),
@@ -1831,6 +1842,12 @@ impl App {
             Cmd::ChapterContents => self.chapter_contents(),
             Cmd::TapePicture => self.tape_picture(),
             Cmd::WordCount => self.dialog = Dialog::WordCount,
+            Cmd::HelpWindow => self.dialog = Dialog::Help,
+            Cmd::ContactSupport => refs_ui::open_url(&help::support_url()),
+            Cmd::StartTour => {
+                self.dialog = Dialog::None;
+                help::start_tour(self);
+            }
             Cmd::About => {
                 self.dialog = Dialog::Message(
                     tr("About RustyDocumentWriter").into(),
@@ -2015,6 +2032,9 @@ impl eframe::App for App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F1)) {
             cmds.push(Cmd::ToggleRibbon);
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            cmds.push(Cmd::HelpWindow);
+        }
         // Ctrl+P: File ▸ Print.
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P)) {
             self.backstage = true;
@@ -2054,6 +2074,9 @@ impl eframe::App for App {
         }
         self.print.preview_used = false;
         self.poll_job(&ctx);
+        if !self.backstage {
+            help::tour_overlay(self, &ctx);
+        }
         self.dialogs(&ctx, &mut cmds);
         wordart_ui::dialog(self, &ctx, &mut cmds);
         design_ui::dialog(self, &ctx, &mut cmds);
@@ -2198,6 +2221,11 @@ impl App {
                     });
                 });
                 if !open {
+                    close = true;
+                }
+            }
+            Dialog::Help => {
+                if !help::help_window(self, ctx, cmds) {
                     close = true;
                 }
             }

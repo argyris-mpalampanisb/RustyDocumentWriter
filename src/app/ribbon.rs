@@ -326,6 +326,7 @@ fn group(ui: &mut Ui, label_en: &str, add: impl FnOnce(&mut Ui)) {
     let label = tr(label_en);
     let fit = shrink(|s| s.fits.get(label).copied().unwrap_or(Fit::Full));
     let start = ui.cursor().left();
+    let top = ui.cursor().top();
     if fit == Fit::Collapsed {
         collapsed_group(ui, label_en, label, add);
     } else {
@@ -336,6 +337,11 @@ fn group(ui: &mut Ui, label_en: &str, add: impl FnOnce(&mut Ui)) {
         full_group(ui, label, add);
     }
     let w = ui.cursor().left() - start;
+    // Where the group is, for the guided tour (Help ▸ Show Training).
+    if !shrink(|s| s.in_popup) {
+        let r = Rect::from_min_size(egui::pos2(start, top), vec2(w.max(1.0), CONTENT_H + LABEL_H));
+        super::help::record_group_rect(ui.ctx(), label_en, r);
+    }
     shrink(|s| {
         s.compact = false;
         let extra = std::mem::take(&mut s.extra);
@@ -1401,9 +1407,6 @@ fn home(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
             }
         });
     });
-    group(ui, "Voice", |ui| {
-        if big(ui, Icon::ReadAloud, "Dictate", true, false).clicked() {}
-    });
 }
 
 fn insert(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
@@ -2027,20 +2030,19 @@ fn view(app: &mut App, ui: &mut Ui, cmds: &mut Vec<Cmd>) {
         });
     });
     group(ui, "Window", |ui| super::views::window_group(app, ui, cmds));
-    group(ui, "Macros", |ui| {
-        big(ui, Icon::Macros, "Macros", true, false);
-    });
 }
 
 fn help(ui: &mut Ui, cmds: &mut Vec<Cmd>) {
     group(ui, "Help", |ui| {
-        if big(ui, Icon::Help, "Help", false, true).clicked() {
-            cmds.push(Cmd::About);
+        if big(ui, Icon::Help, "Help", false, true).on_hover_text(tr("Help and keyboard shortcuts (F1)")).clicked() {
+            cmds.push(Cmd::HelpWindow);
         }
-        if big(ui, Icon::Contact, "Contact\nSupport", false, true).clicked() {
-            cmds.push(Cmd::About);
+        if big(ui, Icon::Contact, "Contact\nSupport", false, true).on_hover_text(tr("Opens a new GitHub issue in your browser, with the app version and system filled in")).clicked() {
+            cmds.push(Cmd::ContactSupport);
         }
-        big(ui, Icon::Training, "Show\nTraining", false, false);
+        if big(ui, Icon::Training, "Show\nTraining", false, true).on_hover_text(tr("A guided tour of the ribbon")).clicked() {
+            cmds.push(Cmd::StartTour);
+        }
     });
 }
 
