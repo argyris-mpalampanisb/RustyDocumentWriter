@@ -1991,10 +1991,16 @@ fn layout_blocks_inner(
                     }
                 }
                 let insert_at = fr.items.len();
+                // Objects here can be clicked and edited like body ones, except inside text boxes
+                // (their paths aren't document paths: prefix usize::MAX).
+                let findable = path.first() != Some(&usize::MAX);
                 for li in 0..m.lines.len() {
                     let cbg = *ctx.cell_bg.borrow();
                     emit_line(ctx, &m, li, 0.0, y, story, &path, cbg, &mut fr.items, &mut fr.lines);
-                    ctx.inline_objects.borrow_mut().clear();
+                    let inline: Vec<_> = ctx.inline_objects.borrow_mut().drain(..).collect();
+                    if findable {
+                        fr.objects.extend(inline.into_iter().map(|o| (story.clone(), o, false)));
+                    }
                     y += m.lines[li].height + m.lines[li].y_skip;
                     fr.breaks.push(y);
                 }
@@ -2002,8 +2008,9 @@ fn layout_blocks_inner(
                 y += bb;
                 for (f, x, fy, page_rel) in placed {
                     let a = f.anchor.as_ref().unwrap();
-                    // Header/footer objects can be found again (double-click to edit WordArt).
-                    if let (Story::HeaderFooter(_), Some(off)) = (story, f.src_off) {
+                    // Objects in headers, footers and table cells can be found again (selected,
+                    // double-clicked to edit WordArt).
+                    if let (true, Some(off)) = (findable && matches!(story, Story::Body | Story::HeaderFooter(_)), f.src_off) {
                         fr.objects.push((story.clone(), super::PageObject { x, y: fy, w: f.w, h: f.h, path: path.to_vec(), off, inline: false, rot: f.rot }, page_rel));
                     }
                     let mut v = Vec::new();
@@ -2308,6 +2315,9 @@ pub fn place_paragraph(flow: &mut Flow, p: &Paragraph, path: Vec<usize>, sibling
             _ => false,
         };
     while li < n {
+        // The rest of a split paragraph goes to the next column or page: its x is that column's
+        // (the lines keep the width they were measured at).
+        col_x = flow.col_x();
         let gap_here = if first_frag { gap } else { 0.0 };
         let top_extra = if first_frag && !grouped_with_prev { bt } else { 0.0 };
         let avail = flow.avail() - gap_here - top_extra;

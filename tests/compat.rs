@@ -151,4 +151,69 @@ fn signature_line_can_be_deleted() {
     let mut d2 = doc.clone();
     edit::delete_forward(&mut d2, &at);
     assert!(!rusty_document_writer::model::block_to_xml(&d2.body[0]).to_xml().contains("signatureline"));
+
+/// In a section with columns, the part of a paragraph that moves on to the next column or page
+/// is placed in that column: no two lines of a page overlap, and every line lies inside one of
+/// the page's columns. (Its x used to stay the column the paragraph started in, so it was
+/// drawn over the other column's text.)
+#[test]
+fn split_paragraphs_move_to_the_next_column() {
+    let fonts = FontDb::load_system();
+    let mut doc = Document::new_blank();
+    edit::set_columns(&mut doc.final_sectpr, 2);
+    let mut at = edit::start_of_doc(&doc);
+    for i in 0..30 {
+        let words = 20 + (i * 7) % 45;
+        let text: Vec<String> = (0..words).map(|w| format!("word{}", (w * 13 + i) % 97)).collect();
+        at = edit::insert_text(&mut doc, &at, &text.join(" "), None);
+        at = edit::split_paragraph(&mut doc, &at);
+    }
+    let layout = layout_document(&doc, &fonts, &LayoutOptions::default());
+    assert!(layout.pages.len() >= 3, "the test needs several pages");
+    let mut split_seen = 0;
+    for (pi, page) in layout.pages.iter().enumerate() {
+        let lines: Vec<_> = page.lines.iter().filter(|l| l.story == rusty_document_writer::layout::Story::Body && l.right > l.left).collect();
+        // The two column bands, from the page width and margins.
+        let mid = page.width / 2.0;
+        for l in &lines {
+            assert!(l.right <= mid + 1.0 || l.left >= mid - 1.0, "page {}: line {:?} straddles the columns ({:.1}..{:.1})", pi + 1, l.path, l.left, l.right);
+            if l.start > 0 && l.top <= page.margins.0 + 1.0 {
+                split_seen += 1;
+            }
+        }
+        for (i, a) in lines.iter().enumerate() {
+            for b in &lines[i + 1..] {
+                let x = a.left < b.right - 0.5 && b.left < a.right - 0.5;
+                let y = a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+                assert!(!(x && y), "page {}: lines of {:?} and {:?} overlap", pi + 1, a.path, b.path);
+            }
+        }
+    }
+    assert!(split_seen > 0, "no paragraph was split across a column top");
+}
+
+/// Pictures and WordArt in table cells are page objects like body ones, so they can be
+/// clicked, selected, copied and deleted (they weren't registered at all).
+#[test]
+fn objects_in_table_cells_can_be_selected() {
+    use rusty_document_writer::wordart::{self, WordArt};
+    let fonts = FontDb::load_system();
+    let mut doc = Document::new_blank();
+    let at = edit::start_of_doc(&doc);
+    edit::insert_block_at(&mut doc, &at, Block::Table(edit::new_table(1, 2, 8000)));
+    let t = doc.body.iter().position(|b| matches!(b, Block::Table(_))).expect("table");
+    let cell = |c: usize| edit::Pos::body(vec![t, 0, c, 0], 0);
+    let rid = doc.add_image(vec![0x89, b'P', b'N', b'G'], "png");
+    let id = doc.next_drawing_id();
+    edit::insert_item(&mut doc, &cell(0), RunItem::Drawing(edit::image_drawing(&rid, 40.0, 30.0, id, "Pic")), None);
+    let id = doc.next_drawing_id();
+    let art = WordArt { style: 1, text: "Cell".into(), font: "Arial".into(), size: 24.0, ..Default::default() };
+    edit::insert_item(&mut doc, &cell(1), wordart::run_item(&art, &fonts, id, None), None);
+    let layout = layout_document(&doc, &fonts, &LayoutOptions::default());
+    let objs = &layout.pages[0].objects;
+    assert!(objs.iter().any(|o| o.path == vec![t, 0, 0, 0] && o.off == 0 && o.inline), "inline picture in a cell: {:?}", objs.iter().map(|o| (&o.path, o.off)).collect::<Vec<_>>());
+    assert!(objs.iter().any(|o| o.path == vec![t, 0, 1, 0] && o.off == 0 && !o.inline), "WordArt in a cell");
+    // And they're where the cells are: inside the table, not at the page origin.
+    let pic = objs.iter().find(|o| o.path == vec![t, 0, 0, 0]).unwrap();
+    assert!(pic.x >= layout.pages[0].margins.3 - 1.0 && pic.y >= layout.pages[0].margins.0 - 1.0, "picture at {:.1},{:.1}", pic.x, pic.y);
 }

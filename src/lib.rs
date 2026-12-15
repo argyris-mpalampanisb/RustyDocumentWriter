@@ -17,12 +17,14 @@
 //! * `inspect`       — Inspect Document: find and remove hidden or personal information
 
 pub mod charts;
+pub mod clipboard;
 pub mod citations;
 pub mod convert;
 pub mod design;
 pub mod document;
 pub mod edit;
 pub mod envelopes;
+pub mod find;
 pub mod fonts;
 pub mod inserts;
 pub mod inspect;
