@@ -111,7 +111,7 @@ We open the test documents in a **reference word processor**, record where every
 
 ### ⌨️ Editing
 - ✍️ Typing, IME, selection by mouse & keyboard
-- ↩️ Undo / redo, cut / copy / paste
+- ↩️ Undo / redo, cut / copy / paste with formatting: tables, pictures, WordArt and styles come along, between documents and windows too. Pasting from a browser, Word or LibreOffice keeps headings, bold/italic, colours, lists, links, tables and embedded pictures (nothing is downloaded). Paste Options: Keep Source Formatting, Merge Formatting, Keep Text Only (Ctrl+Shift+V)
 - 🅱️ Bold, italic, underline, strike, sub/superscript
 - 🔠 WordArt: 12 styles with gradient fills, outlines, glow, shadow, reflection and 3D bevel/extrusion, stored as standard Word 2010 text effects; double-click a WordArt to edit it. Those effects also render in documents made in Word
 - 🧊 Built-in library of 18 3D shapes (cube, gem, heart, crown…) in any colour, rendered with Blender and inserted as ordinary pictures (`tools/shapes/` regenerates them)
@@ -122,7 +122,8 @@ We open the test documents in a **reference word processor**, record where every
 - 🎨 Font, size, colour, highlight, case
 - 📐 Alignment, indents, spacing, borders, shading
 - 🏷️ Style gallery
-- 🔍 Find & replace
+- 🔍 Find & replace with Match case and Whole words, Find All, Go To a page, heading or bookmark (Ctrl+G); Select All, Select Objects, Select Paragraph
+- ❓ Help (F1) with every keyboard shortcut, and a guided tour of the ribbon (Help ▸ Show Training)
 - ➕ Insert tables, pictures, symbols, breaks, dates
 - 🧭 Navigation pane, ruler, zoom, dark page mode
 - 👓 Views: Read Mode (pages fitted to the screen, page turning, column width, sepia/inverse), Print Layout, Web Layout (text wraps to the window), Outline (promote/demote, move, expand/collapse, show level, first line only) and Draft; Multiple Pages, gridlines, Split, New Window, Arrange All and Switch Windows
@@ -255,7 +256,7 @@ src/
 ## 🗺️ Roadmap
 
 - [ ] 🌍 Complex scripts (Arabic, Hebrew, Indic) via shaping + BiDi
-- [ ] 📋 Rich clipboard (paste with formatting)
+- [x] 📋 Rich clipboard (paste with formatting)
 - [x] 🖨️ Printing
 - [x] ⚡ Incremental layout for huge documents
 - [ ] 🧮 Table editing (rows, columns, resizing)

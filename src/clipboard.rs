@@ -349,7 +349,7 @@ impl Document {
                 }
                 // Every pasted drawing gets its own id (Word rejects duplicates).
                 if e.local() == "docPr" && e.attr("id").is_some() {
-                    e.set_attr("id", &next_id.to_string());
+                    e.set_attr("id", next_id.to_string());
                     next_id += 1;
                 }
                 if !same_lists {
