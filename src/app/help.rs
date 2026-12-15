@@ -54,10 +54,8 @@ pub fn tour_overlay(app: &mut App, ctx: &egui::Context) {
         app.tour = None;
         return;
     };
-    if app.tab != step.tab {
-        app.tab = step.tab;
-    }
-    let rect = group_rect(ctx, step.group);
+    // The tour switches tabs on Next/Back only; on another tab it just doesn't outline anything.
+    let rect = if app.tab == step.tab { group_rect(ctx, step.group) } else { None };
     if let Some(r) = rect {
         // A pulsing accent frame around the group.
         let t = ctx.input(|i| i.time) as f32;
@@ -95,9 +93,6 @@ pub fn tour_overlay(app: &mut App, ctx: &egui::Context) {
                 });
             });
         });
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        next = Some(None);
-    }
     if let Some(n) = next {
         app.tour = n;
         if let Some(k) = n {
@@ -217,4 +212,30 @@ pub fn help_window(app: &mut App, ctx: &egui::Context, cmds: &mut Vec<Cmd>) -> b
         });
     let _ = app;
     open
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn support_link_carries_version_and_system_only() {
+        let u = support_url();
+        assert!(u.starts_with("https://github.com/argyris-mpalampanisb/RustyDocumentWriter/issues/new?body="));
+        assert!(!u.contains(' ') && !u.contains('\n'), "encoded: {u}");
+        assert!(u.contains(&url_encode(env!("CARGO_PKG_VERSION"))));
+        assert!(u.contains(std::env::consts::OS));
+        assert_eq!(url_encode("a b/é"), "a%20b%2F%C3%A9");
+    }
+
+    #[test]
+    fn tour_points_at_real_groups() {
+        // Every step names a group the ribbon draws (checked against the ribbon's source).
+        let ribbon = include_str!("ribbon.rs");
+        let mailings = include_str!("mailings_ui.rs");
+        for s in STEPS {
+            let needle = format!("group(ui, \"{}\"", s.group);
+            assert!(ribbon.contains(&needle) || mailings.contains(&needle), "no ribbon group {:?}", s.group);
+        }
+    }
 }

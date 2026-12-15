@@ -2035,6 +2035,10 @@ impl eframe::App for App {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
             cmds.push(Cmd::HelpWindow);
         }
+        // Esc ends the guided tour (before the document takes the key).
+        if self.tour.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.tour = None;
+        }
         // Ctrl+P: File ▸ Print.
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::P)) {
             self.backstage = true;
